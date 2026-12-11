@@ -18,13 +18,20 @@ Native Windows desktop hardware monitoring, power profile management, and multi-
 
 ## Installation
 
-### 1. Install Optional Signed MSR Driver (Recommended for Intel PL1/PL2)
+### Option A: Download Prebuilt Binary (Fastest)
+
+1. Download `mademoiselle-crabaletta.exe` from the [Latest GitHub Release](https://github.com/kaiser-114/mademoiselle-crabaletta-control-hardware/releases/latest).
+2. Move it to a permanent folder (e.g., `%LOCALAPPDATA%\Programs\MademoiselleCrabaletta\`) and double-click to run.
+
+### Option B: Build from Source
+
+#### 1. Install Optional Signed MSR Driver (Recommended for Intel PL1/PL2)
 
 ```powershell
 winget install --id namazso.PawnIO --exact --accept-package-agreements --accept-source-agreements
 ```
 
-### 2. Clone & Build from Source
+#### 2. Clone & Build from Source
 
 ```powershell
 git clone https://github.com/kaiser-114/mademoiselle-crabaletta-control-hardware.git
@@ -39,7 +46,7 @@ The standalone executable is created at:
 target\release\mademoiselle-crabaletta.exe
 ```
 
-### 3. Place & Run on Windows
+#### 3. Place & Run on Windows
 
 Copy `mademoiselle-crabaletta.exe` to a permanent folder (for example `%LOCALAPPDATA%\Programs\MademoiselleCrabaletta\`) and run it:
 
