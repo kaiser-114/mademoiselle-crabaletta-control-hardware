@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/furina-core",
+    "apps/furina-desktop",
+]
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

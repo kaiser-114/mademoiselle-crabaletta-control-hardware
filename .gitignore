@@ -1,0 +1,15 @@
+# Rust / Cargo
+target/
+Cargo.lock
+
+# Database & logs
+*.db
+*.db-shm
+*.db-wal
+logs/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

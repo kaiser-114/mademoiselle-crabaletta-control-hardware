@@ -1,0 +1,1033 @@
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Slider, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+export struct ProfileRow {
+    id: string,
+    name: string,
+    description: string,
+    is-builtin: bool,
+    is-active: bool,
+}
+
+export struct CapabilityRow {
+    id: string,
+    label: string,
+    status: string,
+    reason: string,
+}
+
+export struct ActionRow {
+    text: string,
+    status: string,
+}
+
+export struct DisplayRow {
+    id: string,
+    name: string,
+    details: string,
+    status: string,
+    controllable: bool,
+    brightness: int,
+}
+
+component ModePill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <color> accent: #66B8FF;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 8px;
+    background: active ? #1C2939 : #101722;
+    border-width: 1px;
+    border-color: active ? accent : #253347;
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.label;
+        color: active ? #F3F6FC : #93A1B5;
+        font-size: 12px;
+        font-weight: active ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component NavButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: 34px;
+    border-radius: 6px;
+    background: active ? #1C2939 : transparent;
+    border-width: active ? 1px : 0px;
+    border-color: #66B8FF;
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        x: 12px;
+        width: parent.width - 20px;
+        text: root.label;
+        color: active ? #F3F6FC : #93A1B5;
+        font-size: 12px;
+        font-weight: active ? 700 : 500;
+        vertical-alignment: center;
+    }
+}
+
+component MetricCard inherits Rectangle {
+    in property <string> title;
+    in property <string> primary-val;
+    in property <string> secondary-val;
+    in property <string> badge: "LIVE";
+    in property <color> accent: #66B8FF;
+
+    border-radius: 10px;
+    background: #151E2B;
+    border-width: 1px;
+    border-color: #223044;
+
+    VerticalBox {
+        padding: 12px;
+        spacing: 6px;
+        HorizontalBox {
+            padding: 0px;
+            Text {
+                text: root.title;
+                color: #93A1B5;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.badge;
+                color: accent;
+                font-size: 10px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.primary-val;
+            color: #F3F6FC;
+            font-size: 20px;
+            font-weight: 700;
+        }
+        Text {
+            text: root.secondary-val;
+            color: #93A1B5;
+            font-size: 11px;
+        }
+    }
+}
+
+export component FurinaTray inherits SystemTrayIcon {
+    in property <string> active-profile: "Balanced";
+    in property <string> mode-badge: "LIVE";
+    icon: @image-url("tray-icon.png");
+    tooltip: "Mademoiselle Crabaletta Control Hardware (" + root.mode-badge + ") — " + root.active-profile;
+
+    callback toggle-quick-panel();
+    callback open-dashboard();
+    callback select-profile-name(string);
+    callback quit-app();
+
+    clicked => {
+        root.toggle-quick-panel();
+    }
+
+    Menu {
+        MenuItem {
+            title: "Open Dashboard";
+            activated => { root.open-dashboard(); }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: "Mode: Power Saver";
+            activated => { root.select-profile-name("Power Saver"); }
+        }
+        MenuItem {
+            title: "Mode: Balanced";
+            activated => { root.select-profile-name("Balanced"); }
+        }
+        MenuItem {
+            title: "Mode: Performance";
+            activated => { root.select-profile-name("Performance"); }
+        }
+        MenuItem {
+            title: "Mode: Custom";
+            activated => { root.select-profile-name("Custom"); }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: "Exit Mademoiselle Crabaletta";
+            activated => { root.quit-app(); }
+        }
+    }
+}
+
+export component QuickPanelWindow inherits Window {
+    in property <string> active-profile: "Balanced";
+    in property <string> power-source: "AC";
+    in property <string> mode-badge: "LIVE";
+    in property <string> cpu-summary: "--";
+    in property <string> gpu-summary: "--";
+    in property <string> battery-summary: "--";
+    in-out property <int> brightness-percent: 70;
+    in property <bool> brightness-controllable: true;
+    in property <string> status-note: "Ready";
+
+    callback select-profile-name(string);
+    callback set-internal-brightness(int);
+    callback open-dashboard();
+    callback hide-panel();
+    callback quit-app();
+
+    title: "Mademoiselle Crabaletta Quick Control";
+    width: 360px;
+    height: 410px;
+    no-frame: true;
+    always-on-top: true;
+    background: #0B0F16;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: #2A4365;
+        background: #0B0F16;
+
+        VerticalBox {
+            padding: 14px;
+            spacing: 10px;
+
+            HorizontalBox {
+                padding: 0px;
+                Text {
+                    text: "CRABALETTA QUICK CONTROL  [" + root.mode-badge + "]";
+                    color: #F3F6FC;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Hide";
+                    clicked => { root.hide-panel(); }
+                }
+            }
+
+            Text {
+                text: "Active: " + root.active-profile + "  •  Power: " + root.power-source;
+                color: #66B8FF;
+                font-size: 12px;
+            }
+
+            VerticalBox {
+                padding: 0px;
+                spacing: 8px;
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "Power Saver";
+                        active: root.active-profile == "Power Saver";
+                        accent: #4CCB91;
+                        clicked => { root.select-profile-name("Power Saver"); }
+                    }
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "Balanced";
+                        active: root.active-profile == "Balanced";
+                        accent: #66B8FF;
+                        clicked => { root.select-profile-name("Balanced"); }
+                    }
+                }
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 8px;
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "Performance";
+                        active: root.active-profile == "Performance";
+                        accent: #8B83FF;
+                        clicked => { root.select-profile-name("Performance"); }
+                    }
+                    ModePill {
+                        horizontal-stretch: 1;
+                        label: "Custom";
+                        active: root.active-profile == "Custom";
+                        accent: #F2B85B;
+                        clicked => { root.select-profile-name("Custom"); }
+                    }
+                }
+            }
+
+            HorizontalBox {
+                padding: 0px;
+                spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 46px;
+                    border-radius: 6px;
+                    background: #101722;
+                    VerticalBox {
+                        padding: 6px;
+                        Text { text: "CPU"; color: #93A1B5; font-size: 10px; horizontal-alignment: center; }
+                        Text { text: root.cpu-summary; color: #66B8FF; font-size: 12px; font-weight: 700; horizontal-alignment: center; }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 46px;
+                    border-radius: 6px;
+                    background: #101722;
+                    VerticalBox {
+                        padding: 6px;
+                        Text { text: "GPU"; color: #93A1B5; font-size: 10px; horizontal-alignment: center; }
+                        Text { text: root.gpu-summary; color: #8B83FF; font-size: 12px; font-weight: 700; horizontal-alignment: center; }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 46px;
+                    border-radius: 6px;
+                    background: #101722;
+                    VerticalBox {
+                        padding: 6px;
+                        Text { text: "BATTERY"; color: #93A1B5; font-size: 10px; horizontal-alignment: center; }
+                        Text { text: root.battery-summary; color: #4CCB91; font-size: 12px; font-weight: 700; horizontal-alignment: center; }
+                    }
+                }
+            }
+
+            Rectangle {
+                border-radius: 8px;
+                background: #151E2B;
+                VerticalBox {
+                    padding: 10px;
+                    spacing: 6px;
+                    HorizontalBox {
+                        padding: 0px;
+                        Text { text: "Display Brightness"; color: #F3F6FC; font-size: 11px; font-weight: 600; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: root.brightness-percent + "%"; color: #F2B85B; font-size: 11px; font-weight: 700; }
+                    }
+                    Slider {
+                        minimum: 5;
+                        maximum: 100;
+                        enabled: root.brightness-controllable;
+                        value: root.brightness-percent;
+                        released(val) => {
+                            root.brightness-percent = Math.round(val);
+                            root.set-internal-brightness(root.brightness-percent);
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: #101722;
+                Text {
+                    text: root.status-note;
+                    color: #93A1B5;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalBox {
+                padding: 0px;
+                spacing: 8px;
+                Button {
+                    horizontal-stretch: 1;
+                    text: "Open Dashboard";
+                    primary: true;
+                    clicked => { root.open-dashboard(); }
+                }
+                Button {
+                    text: "Exit";
+                    clicked => { root.quit-app(); }
+                }
+            }
+        }
+    }
+}
+
+export component DashboardWindow inherits Window {
+    in-out property <int> active-tab: 0;
+    in property <string> mode-badge: "LIVE HARDWARE";
+    in property <string> device-model: "";
+    in property <string> device-subtitle: "";
+    in property <string> active-profile-id: "builtin-balanced";
+    in property <string> active-profile-name: "Balanced";
+    in property <string> power-source: "AC";
+    in property <string> status-banner: "";
+
+    // Overview metrics
+    in property <string> cpu-primary: "--";
+    in property <string> cpu-secondary: "--";
+    in property <string> gpu-primary: "--";
+    in property <string> gpu-secondary: "--";
+    in property <string> ram-primary: "--";
+    in property <string> fan-secondary: "--";
+    in property <string> bat-primary: "--";
+    in property <string> bat-secondary: "--";
+
+    // Cooling & Battery details
+    in property <string> fan-cpu-rpm: "Not available";
+    in property <string> fan-gpu-rpm: "Not available";
+    in property <string> cooling-owner: "ASUS Firmware / MyASUS (OEM Auto)";
+    in property <string> battery-health-text: "--";
+    in property <string> battery-rate-text: "--";
+    in property <string> battery-runtime-text: "--";
+    in property <string> power-budget-text: "--";
+
+    // Display
+    in property <[DisplayRow]> displays: [];
+    in-out property <int> internal-brightness: 70;
+    in property <bool> internal-brightness-ok: true;
+
+    // Profiles editor
+    in property <[ProfileRow]> profiles: [];
+    in-out property <string> edit-profile-id: "";
+    in-out property <string> edit-name: "";
+    in-out property <string> edit-desc: "";
+    in-out property <bool> edit-is-builtin: true;
+    in-out property <int> edit-ac-brightness: 70;
+    in-out property <int> edit-bat-brightness: 55;
+    in-out property <int> edit-ac-cpu-pref: 1;
+    in-out property <int> edit-bat-cpu-pref: 1;
+    in-out property <int> edit-thermal-target: 82;
+
+    // Device Info & Capabilities & History
+    in property <string> dev-manufacturer: "";
+    in property <string> dev-sku: "";
+    in property <string> dev-bios: "";
+    in property <string> dev-cpu: "";
+    in property <string> dev-gpus: "";
+    in property <string> dev-os: "";
+    in property <[CapabilityRow]> capabilities: [];
+    in property <[ActionRow]> action-history: [];
+
+    // Settings
+    in property <bool> is-elevated: false;
+    in-out property <bool> set-autostart: false;
+    in-out property <bool> set-min-tray: true;
+    in-out property <bool> set-start-min: false;
+    in-out property <int> set-polling-ms: 1500;
+    in-out property <int> set-reserve-w: 15;
+
+    callback select-profile-id(string);
+    callback select-profile-name(string);
+    callback restore-defaults();
+    callback set-display-brightness(string, int);
+    callback select-edit-profile(string);
+    callback new-custom-profile();
+    callback duplicate-edit-profile();
+    callback delete-edit-profile();
+    callback save-edit-profile();
+    callback save-settings();
+    callback relaunch-as-admin();
+    callback hide-to-tray();
+
+    title: "Mademoiselle Crabaletta Control Hardware";
+    width: 1060px;
+    height: 680px;
+    background: #0B0F16;
+
+    HorizontalBox {
+        padding: 0px;
+        spacing: 0px;
+
+        // Sidebar
+        Rectangle {
+            width: 210px;
+            background: #101722;
+            border-width: 1px;
+            border-color: #1C2939;
+
+            VerticalBox {
+                padding: 14px;
+                spacing: 6px;
+
+                Text {
+                    text: "CRABALETTA";
+                    color: #66B8FF;
+                    font-size: 16px;
+                    font-weight: 800;
+                }
+                Text {
+                    text: "Control Hardware";
+                    color: #93A1B5;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.mode-badge;
+                    color: #4CCB91;
+                    font-size: 10px;
+                    font-weight: 700;
+                }
+                Rectangle { height: 8px; }
+
+                NavButton { label: "Overview"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                NavButton { label: "Performance"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                NavButton { label: "Cooling"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                NavButton { label: "Display"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                NavButton { label: "Battery"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
+                NavButton { label: "Profiles"; active: root.active-tab == 5; clicked => { root.active-tab = 5; } }
+                NavButton { label: "Device Info"; active: root.active-tab == 6; clicked => { root.active-tab = 6; } }
+                NavButton { label: "Settings"; active: root.active-tab == 7; clicked => { root.active-tab = 7; } }
+
+                Rectangle { vertical-stretch: 1; }
+
+                Text {
+                    text: "Close hides to system tray";
+                    color: #93A1B5;
+                    font-size: 10px;
+                }
+                Button {
+                    text: "Minimize to Tray";
+                    clicked => { root.hide-to-tray(); }
+                }
+            }
+        }
+
+        // Main Content Area
+        VerticalBox {
+            horizontal-stretch: 1;
+            padding: 20px;
+            spacing: 14px;
+
+            // Header bar
+            Rectangle {
+                height: 62px;
+                border-radius: 10px;
+                background: #151E2B;
+                border-width: 1px;
+                border-color: #223044;
+                HorizontalBox {
+                    padding: 12px;
+                    VerticalBox {
+                        padding: 0px;
+                        spacing: 2px;
+                        Text { text: root.device-model; color: #F3F6FC; font-size: 14px; font-weight: 700; }
+                        Text { text: root.device-subtitle; color: #93A1B5; font-size: 11px; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalBox {
+                        padding: 0px;
+                        spacing: 2px;
+                        Text { text: "Mode: " + root.active-profile-name; color: #66B8FF; font-size: 12px; font-weight: 700; horizontal-alignment: right; }
+                        Text { text: "Power: " + root.power-source; color: #4CCB91; font-size: 11px; horizontal-alignment: right; }
+                    }
+                }
+            }
+
+            if root.status-banner != "" : Rectangle {
+                height: 32px;
+                border-radius: 6px;
+                background: #132235;
+                border-width: 1px;
+                border-color: #66B8FF;
+                Text {
+                    x: 10px;
+                    text: root.status-banner;
+                    color: #66B8FF;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+
+            // TAB 0: OVERVIEW
+            if root.active-tab == 0 : VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                vertical-stretch: 1;
+
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 12px;
+                    MetricCard { horizontal-stretch: 1; title: "PROCESSOR"; primary-val: root.cpu-primary; secondary-val: root.cpu-secondary; accent: #66B8FF; }
+                    MetricCard { horizontal-stretch: 1; title: "NVIDIA GPU"; primary-val: root.gpu-primary; secondary-val: root.gpu-secondary; accent: #8B83FF; }
+                    MetricCard { horizontal-stretch: 1; title: "MEMORY & FANS"; primary-val: root.ram-primary; secondary-val: root.fan-secondary; accent: #4CCB91; }
+                    MetricCard { horizontal-stretch: 1; title: "BATTERY"; primary-val: root.bat-primary; secondary-val: root.bat-secondary; accent: #F2B85B; }
+                }
+
+                Text { text: "Quick Profile Switch"; color: #F3F6FC; font-size: 13px; font-weight: 600; }
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 10px;
+                    ModePill { horizontal-stretch: 1; label: "Power Saver"; active: root.active-profile-name == "Power Saver"; accent: #4CCB91; clicked => { root.select-profile-name("Power Saver"); } }
+                    ModePill { horizontal-stretch: 1; label: "Balanced"; active: root.active-profile-name == "Balanced"; accent: #66B8FF; clicked => { root.select-profile-name("Balanced"); } }
+                    ModePill { horizontal-stretch: 1; label: "Performance"; active: root.active-profile-name == "Performance"; accent: #8B83FF; clicked => { root.select-profile-name("Performance"); } }
+                    ModePill { horizontal-stretch: 1; label: "Custom"; active: root.active-profile-name == "Custom"; accent: #F2B85B; clicked => { root.select-profile-name("Custom"); } }
+                }
+
+                Text { text: "Recent Action History"; color: #F3F6FC; font-size: 13px; font-weight: 600; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    background: #151E2B;
+                    border-width: 1px;
+                    border-color: #223044;
+                    ListView {
+                        for item in root.action-history : Rectangle {
+                            height: 28px;
+                            HorizontalBox {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text { text: item.text; color: #F3F6FC; font-size: 11px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: item.status; color: #93A1B5; font-size: 10px; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // TAB 1: PERFORMANCE
+            if root.active-tab == 1 : VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                vertical-stretch: 1;
+
+                HorizontalBox {
+                    padding: 0px;
+                    Text { text: "Performance & Power Policy"; color: #F3F6FC; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Restore Defaults"; clicked => { root.restore-defaults(); } }
+                }
+
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 10px;
+                    ModePill { horizontal-stretch: 1; label: "Power Saver"; active: root.active-profile-name == "Power Saver"; accent: #4CCB91; clicked => { root.select-profile-name("Power Saver"); } }
+                    ModePill { horizontal-stretch: 1; label: "Balanced"; active: root.active-profile-name == "Balanced"; accent: #66B8FF; clicked => { root.select-profile-name("Balanced"); } }
+                    ModePill { horizontal-stretch: 1; label: "Performance"; active: root.active-profile-name == "Performance"; accent: #8B83FF; clicked => { root.select-profile-name("Performance"); } }
+                    ModePill { horizontal-stretch: 1; label: "Custom"; active: root.active-profile-name == "Custom"; accent: #F2B85B; clicked => { root.select-profile-name("Custom"); } }
+                }
+
+                Rectangle {
+                    border-radius: 10px;
+                    background: #151E2B;
+                    border-width: 1px;
+                    border-color: #223044;
+                    VerticalBox {
+                        padding: 14px;
+                        spacing: 8px;
+                        Text { text: "Power Budget & Policy Status"; color: #66B8FF; font-size: 13px; font-weight: 700; }
+                        Text { text: root.power-budget-text; color: #F3F6FC; font-size: 12px; wrap: word-wrap; }
+                        Text { text: "CPU PL1/PL2 & GPU TGP Sliders: LOCKED — No verified safe user-mode watt-limit API on ASUS V3607VU / RTX 4050 (NVML reports [N/A])."; color: #93A1B5; font-size: 11px; wrap: word-wrap; }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            // TAB 2: COOLING
+            if root.active-tab == 2 : VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                vertical-stretch: 1;
+
+                Text { text: "Cooling & Fan Telemetry"; color: #F3F6FC; font-size: 15px; font-weight: 700; }
+                Text { text: "Control Owner: " + root.cooling-owner; color: #93A1B5; font-size: 12px; }
+
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 12px;
+                    MetricCard { horizontal-stretch: 1; title: "CPU FAN SPEED"; primary-val: root.fan-cpu-rpm; secondary-val: "AsusAtkWmi_WMNB::DSTS (Read-Only)"; accent: #66B8FF; }
+                    MetricCard { horizontal-stretch: 1; title: "GPU FAN SPEED"; primary-val: root.fan-gpu-rpm; secondary-val: "AsusAtkWmi_WMNB::DSTS (Read-Only)"; accent: #8B83FF; }
+                }
+
+                Rectangle {
+                    border-radius: 10px;
+                    background: #151E2B;
+                    border-width: 1px;
+                    border-color: #223044;
+                    VerticalBox {
+                        padding: 14px;
+                        spacing: 6px;
+                        Text { text: "OEM Fan Presets & Custom Fan Curves (Locked)"; color: #F2B85B; font-size: 13px; font-weight: 700; }
+                        Text { text: "AsusAtkWmi_WMNB::DSTS(0x00120075) returned unsupported (0xFFFFFFFE) on V3607VU, and raw Embedded Controller writes are prohibited. Use MyASUS for OEM fan mode changes."; color: #93A1B5; font-size: 12px; wrap: word-wrap; }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            // TAB 3: DISPLAY
+            if root.active-tab == 3 : VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                vertical-stretch: 1;
+
+                Text { text: "Display & Brightness"; color: #F3F6FC; font-size: 15px; font-weight: 700; }
+
+                Rectangle {
+                    border-radius: 10px;
+                    background: #151E2B;
+                    border-width: 1px;
+                    border-color: #223044;
+                    VerticalBox {
+                        padding: 14px;
+                        spacing: 8px;
+                        HorizontalBox {
+                            padding: 0px;
+                            Text { text: "Internal Panel Brightness (WmiSetBrightness)"; color: #F3F6FC; font-size: 13px; font-weight: 600; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: root.internal-brightness + "%"; color: #F2B85B; font-size: 13px; font-weight: 700; }
+                        }
+                        Slider {
+                            minimum: 5;
+                            maximum: 100;
+                            enabled: root.internal-brightness-ok;
+                            value: root.internal-brightness;
+                            released(val) => {
+                                root.internal-brightness = Math.round(val);
+                                root.set-display-brightness("internal-panel-1", root.internal-brightness);
+                            }
+                        }
+                    }
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for disp in root.displays : Rectangle {
+                        height: disp.id != "internal-panel-1" ? 98px : 64px;
+                        border-radius: 8px;
+                        background: #151E2B;
+                        border-width: 1px;
+                        border-color: #223044;
+                        VerticalBox {
+                            padding: 10px;
+                            spacing: 4px;
+                            HorizontalBox {
+                                padding: 0px;
+                                Text { text: disp.name; color: #F3F6FC; font-size: 12px; font-weight: 700; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text {
+                                    text: disp.status;
+                                    color: disp.controllable ? #4CCB91 : #F2B85B;
+                                    font-size: 11px;
+                                }
+                            }
+                            Text { text: disp.details; color: #93A1B5; font-size: 11px; }
+                            if disp.id != "internal-panel-1" && disp.controllable : HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                Slider {
+                                    horizontal-stretch: 1;
+                                    minimum: 0;
+                                    maximum: 100;
+                                    value: disp.brightness;
+                                    released(val) => {
+                                        root.set-display-brightness(disp.id, Math.round(val));
+                                    }
+                                }
+                                Text {
+                                    text: disp.brightness + "%";
+                                    color: #F2B85B;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    width: 38px;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if disp.id != "internal-panel-1" && !disp.controllable : Text {
+                                text: "DDC/CI tidak merespons — pastikan DDC/CI = On di menu OSD monitor atau matikan HDR jika brightness terkunci.";
+                                color: #F2B85B;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // TAB 4: BATTERY
+            if root.active-tab == 4 : VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                vertical-stretch: 1;
+
+                Text { text: "Battery & Charge Health"; color: #F3F6FC; font-size: 15px; font-weight: 700; }
+
+                HorizontalBox {
+                    padding: 0px;
+                    spacing: 12px;
+                    MetricCard { horizontal-stretch: 1; title: "CHARGE"; primary-val: root.bat-primary; secondary-val: root.bat-secondary; accent: #4CCB91; }
+                    MetricCard { horizontal-stretch: 1; title: "HEALTH & CAPACITY"; primary-val: root.battery-health-text; secondary-val: root.battery-runtime-text; accent: #66B8FF; }
+                    MetricCard { horizontal-stretch: 1; title: "RATE"; primary-val: root.battery-rate-text; secondary-val: "BatteryStatus WMI"; accent: #F2B85B; }
+                }
+
+                Rectangle {
+                    border-radius: 10px;
+                    background: #151E2B;
+                    border-width: 1px;
+                    border-color: #223044;
+                    VerticalBox {
+                        padding: 14px;
+                        spacing: 6px;
+                        Text { text: "Battery Charge Threshold 60% / 80% / 100% (Locked)"; color: #8B83FF; font-size: 13px; font-weight: 700; }
+                        Text { text: "ASUS Battery Care WMI write interface is unverified on V3607VU (DSTS 0x00120057 did not report a writable threshold). Manage charge limits in MyASUS or BIOS."; color: #93A1B5; font-size: 12px; wrap: word-wrap; }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            // TAB 5: PROFILES
+            if root.active-tab == 5 : HorizontalBox {
+                padding: 0px;
+                spacing: 14px;
+                vertical-stretch: 1;
+
+                // Profile List
+                VerticalBox {
+                    width: 260px;
+                    padding: 0px;
+                    spacing: 8px;
+                    HorizontalBox {
+                        padding: 0px;
+                        Text { text: "Profiles (SQLite)"; color: #F3F6FC; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "+ New"; clicked => { root.new-custom-profile(); } }
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for p in root.profiles : Rectangle {
+                            height: 48px;
+                            border-radius: 8px;
+                            background: p.id == root.edit-profile-id ? #1C2939 : #151E2B;
+                            border-width: 1px;
+                            border-color: p.is-active ? #66B8FF : #223044;
+                            TouchArea {
+                                clicked => { root.select-edit-profile(p.id); }
+                            }
+                            VerticalBox {
+                                padding: 8px;
+                                spacing: 2px;
+                                HorizontalBox {
+                                    padding: 0px;
+                                    Text { text: p.name; color: #F3F6FC; font-size: 12px; font-weight: 700; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if p.is-active : Text { text: "ACTIVE"; color: #4CCB91; font-size: 10px; font-weight: 700; }
+                                }
+                                Text { text: p.is-builtin ? "Built-in" : "Custom"; color: #93A1B5; font-size: 10px; }
+                            }
+                        }
+                    }
+                }
+
+                // Profile Editor
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 10px;
+                    background: #151E2B;
+                    border-width: 1px;
+                    border-color: #223044;
+                    VerticalBox {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 8px;
+                            Button { text: "Activate"; primary: true; clicked => { root.select-profile-id(root.edit-profile-id); } }
+                            Button { text: "Duplicate"; clicked => { root.duplicate-edit-profile(); } }
+                            if !root.edit-is-builtin : Button { text: "Delete"; clicked => { root.delete-edit-profile(); } }
+                            Rectangle { horizontal-stretch: 1; }
+                            Button { text: "Save Changes"; clicked => { root.save-edit-profile(); } }
+                        }
+
+                        Text { text: "Profile Name"; color: #93A1B5; font-size: 11px; }
+                        LineEdit {
+                            text <=> root.edit-name;
+                            enabled: !root.edit-is-builtin;
+                        }
+
+                        Text { text: "Description"; color: #93A1B5; font-size: 11px; }
+                        LineEdit { text <=> root.edit-desc; }
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 12px;
+                            VerticalBox {
+                                horizontal-stretch: 1;
+                                padding: 0px;
+                                spacing: 4px;
+                                Text { text: "AC CPU Power Preference"; color: #66B8FF; font-size: 11px; font-weight: 600; }
+                                ComboBox {
+                                    model: ["Power Saver", "Balanced", "Performance"];
+                                    current-index <=> root.edit-ac-cpu-pref;
+                                }
+                                Text { text: "AC Brightness: " + root.edit-ac-brightness + "%"; color: #93A1B5; font-size: 11px; }
+                                Slider {
+                                    minimum: 10;
+                                    maximum: 100;
+                                    value: root.edit-ac-brightness;
+                                    changed(v) => { root.edit-ac-brightness = Math.round(v); }
+                                }
+                            }
+                            VerticalBox {
+                                horizontal-stretch: 1;
+                                padding: 0px;
+                                spacing: 4px;
+                                Text { text: "Battery CPU Power Preference"; color: #F2B85B; font-size: 11px; font-weight: 600; }
+                                ComboBox {
+                                    model: ["Power Saver", "Balanced", "Performance"];
+                                    current-index <=> root.edit-bat-cpu-pref;
+                                }
+                                Text { text: "Battery Brightness: " + root.edit-bat-brightness + "%"; color: #93A1B5; font-size: 11px; }
+                                Slider {
+                                    minimum: 10;
+                                    maximum: 100;
+                                    value: root.edit-bat-brightness;
+                                    changed(v) => { root.edit-bat-brightness = Math.round(v); }
+                                }
+                            }
+                        }
+
+                        Text { text: "Soft Thermal Target (Policy Only): " + root.edit-thermal-target + "°C"; color: #93A1B5; font-size: 11px; }
+                        Slider {
+                            minimum: 60;
+                            maximum: 92;
+                            value: root.edit-thermal-target;
+                            changed(v) => { root.edit-thermal-target = Math.round(v); }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+
+            // TAB 6: DEVICE INFO & CAPABILITIES
+            if root.active-tab == 6 : VerticalBox {
+                padding: 0px;
+                spacing: 12px;
+                vertical-stretch: 1;
+
+                Text { text: "Device Identity & Capability Registry"; color: #F3F6FC; font-size: 15px; font-weight: 700; }
+
+                Rectangle {
+                    border-radius: 10px;
+                    background: #151E2B;
+                    border-width: 1px;
+                    border-color: #223044;
+                    VerticalBox {
+                        padding: 12px;
+                        spacing: 4px;
+                        Text { text: "Manufacturer: " + root.dev-manufacturer + "  •  SKU: " + root.dev-sku + "  •  BIOS: " + root.dev-bios; color: #F3F6FC; font-size: 11px; }
+                        Text { text: "CPU: " + root.dev-cpu; color: #93A1B5; font-size: 11px; }
+                        Text { text: "GPUs: " + root.dev-gpus; color: #93A1B5; font-size: 11px; }
+                        Text { text: "OS: " + root.dev-os; color: #93A1B5; font-size: 11px; }
+                    }
+                }
+
+                ListView {
+                    vertical-stretch: 1;
+                    for cap in root.capabilities : Rectangle {
+                        height: 46px;
+                        border-radius: 6px;
+                        background: #151E2B;
+                        border-width: 1px;
+                        border-color: #223044;
+                        VerticalBox {
+                            padding: 8px;
+                            spacing: 2px;
+                            HorizontalBox {
+                                padding: 0px;
+                                Text { text: cap.label + " (" + cap.id + ")"; color: #F3F6FC; font-size: 11px; font-weight: 700; }
+                                Rectangle { horizontal-stretch: 1; }
+                                Text { text: cap.status; color: #66B8FF; font-size: 10px; font-weight: 700; }
+                            }
+                            Text { text: cap.reason; color: #93A1B5; font-size: 10px; }
+                        }
+                    }
+                }
+            }
+
+            // TAB 7: SETTINGS
+            if root.active-tab == 7 : VerticalBox {
+                padding: 0px;
+                spacing: 14px;
+                vertical-stretch: 1;
+
+                HorizontalBox {
+                    padding: 0px;
+                    Text { text: "Application Settings"; color: #F3F6FC; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Save Settings"; primary: true; clicked => { root.save-settings(); } }
+                }
+
+                Rectangle {
+                    border-radius: 10px;
+                    background: #151E2B;
+                    border-width: 1px;
+                    border-color: #223044;
+                    VerticalBox {
+                        padding: 14px;
+                        spacing: 10px;
+                        CheckBox { text: "Start with Windows (HKCU\\...\\Run --minimized)"; checked <=> root.set-autostart; }
+                        CheckBox { text: "Hide main window to tray on close"; checked <=> root.set-min-tray; }
+                        CheckBox { text: "Start minimized in system tray"; checked <=> root.set-start-min; }
+
+                        Text { text: "Telemetry Polling Interval (when window visible): " + root.set-polling-ms + " ms"; color: #93A1B5; font-size: 11px; }
+                        Slider {
+                            minimum: 500;
+                            maximum: 5000;
+                            value: root.set-polling-ms;
+                            changed(v) => { root.set-polling-ms = Math.round(v / 250) * 250; }
+                        }
+
+                        Text { text: "Power Budget Safety Reserve: " + root.set-reserve-w + " W"; color: #93A1B5; font-size: 11px; }
+                        Slider {
+                            minimum: 10;
+                            maximum: 45;
+                            value: root.set-reserve-w;
+                            changed(v) => { root.set-reserve-w = Math.round(v / 5) * 5; }
+                        }
+
+                        Text {
+                            text: "Windows 11 controls notification area overflow placement (Hidden icons vs pinned). Pin Furina via Windows Settings -> Taskbar -> Other system tray icons.";
+                            color: #93A1B5;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalBox {
+                            padding: 0px;
+                            spacing: 10px;
+                            Text {
+                                text: root.is-elevated
+                                    ? "Privilege Mode: Administrator (Elevated)"
+                                    : "Privilege Mode: Standard User (SUB_PROCESSOR & power plans active)";
+                                color: root.is-elevated ? #58D6A2 : #93A1B5;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if !root.is-elevated : Button {
+                                text: "Relaunch as Admin (UAC)";
+                                clicked => { root.relaunch-as-admin(); }
+                            }
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+    }
+}
