@@ -1,4 +1,4 @@
-import { CheckBox, LineEdit, ListView, Slider, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
 
 export struct ProfileRow {
     id: string,
@@ -17,75 +17,269 @@ export struct DisplayRow {
     brightness: int,
 }
 
-component TabPill inherits Rectangle {
+// iOS-style animated toggle switch (#30D158 green active track, sliding white knob)
+component IosSwitch inherits Rectangle {
+    in-out property <bool> checked;
     in property <string> label;
-    in property <bool> active;
-    callback clicked();
 
-    height: 24px;
-    border-radius: 4px;
-    background: active ? #FFFFFF : transparent;
+    height: 26px;
 
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
+    HorizontalBox {
+        padding: 0px;
+        spacing: 8px;
 
-    Text {
-        text: root.label;
-        color: active ? #000000 : #9CA3AF;
-        font-size: 11px;
-        font-weight: active ? 600 : 400;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        Text {
+            text: root.label;
+            color: #F5F5F7;
+            font-size: 11px;
+            font-weight: 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+
+        Rectangle {
+            width: 40px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            background: root.checked ? #30D158 : #39393D;
+            animate background { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.checked = !root.checked; }
+            }
+
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                y: 2px;
+                x: root.checked ? 20px : 2px;
+                border-radius: 9px;
+                background: #FFFFFF;
+                animate x { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+            }
+        }
     }
 }
 
-component ChoicePill inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
+// iOS Control Center fat capsule brightness bar with clipped contrast text & instant drag
+component IosBrightnessCapsule inherits Rectangle {
+    in property <string> name;
+    in property <string> status-text;
+    in-out property <int> value: 50;
+    in property <int> min-val: 0;
+    in property <int> max-val: 100;
     in property <bool> enabled: true;
-    callback clicked();
+    callback value-changed(int);
 
-    height: 28px;
-    border-radius: 6px;
-    background: active ? #FFFFFF : #0A0A0A;
+    property <bool> dragging: false;
+    property <float> ratio: Math.clamp((root.value - root.min-val) / Math.max(1, root.max-val - root.min-val), 0.0, 1.0);
+
+    height: 50px;
+    border-radius: 14px;
+    background: ta.pressed ? #232327 : #1C1C1E;
     border-width: 1px;
-    border-color: active ? #FFFFFF : #1F1F1F;
-    opacity: enabled ? 1.0 : 0.45;
+    border-color: ta.pressed ? #3F3F46 : #2A2A2E;
+    clip: true;
+    opacity: root.enabled ? 1.0 : 0.5;
+    animate background, border-color { duration: 120ms; }
 
-    TouchArea {
+    // Dark-track label layer (visible over unfilled area)
+    Text {
+        x: 14px;
+        y: 0px;
+        height: parent.height;
+        width: parent.width - 68px;
+        text: root.name;
+        color: #F5F5F7;
+        font-size: 11px;
+        font-weight: 500;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Text {
+        x: parent.width - 60px;
+        y: 0px;
+        width: 46px;
+        height: parent.height;
+        text: root.enabled ? (root.value + "%") : root.status-text;
+        color: #98989D;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+
+    // White iOS Control Center fill capsule + inverted dark text clipped to fill width
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        height: parent.height;
+        width: parent.width * root.ratio;
+        background: #F5F5F7;
+        clip: true;
+        animate width { duration: root.dragging ? 0ms : 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+        Text {
+            x: 14px;
+            y: 0px;
+            height: parent.height;
+            width: root.width - 68px;
+            text: root.name;
+            color: #0C0C0E;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Text {
+            x: root.width - 60px;
+            y: 0px;
+            width: 46px;
+            height: parent.height;
+            text: root.enabled ? (root.value + "%") : root.status-text;
+            color: #0C0C0E;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
         enabled: root.enabled;
-        mouse-cursor: enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
+        mouse-cursor: root.enabled ? pointer : default;
 
-    Text {
-        text: root.label;
-        color: active ? #000000 : #E4E4E7;
-        font-size: 11px;
-        font-weight: active ? 600 : 400;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+        pointer-event(ev) => {
+            if (!root.enabled || self.width <= 0px) { return; }
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                root.dragging = true;
+                let pct = Math.round(root.min-val + (self.mouse-x / self.width) * (root.max-val - root.min-val));
+                let clamped = Math.clamp(pct, root.min-val, root.max-val);
+                if (clamped != root.value) {
+                    root.value = clamped;
+                    root.value-changed(clamped);
+                }
+            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                root.dragging = false;
+            }
+        }
+
+        moved => {
+            if (self.pressed && root.enabled && self.width > 0px) {
+                let pct = Math.round(root.min-val + (self.mouse-x / self.width) * (root.max-val - root.min-val));
+                let clamped = Math.clamp(pct, root.min-val, root.max-val);
+                if (clamped != root.value) {
+                    root.value = clamped;
+                    root.value-changed(clamped);
+                }
+            }
+        }
+
+        scroll-event(ev) => {
+            if (!root.enabled) { return reject; }
+            if (ev.delta-y > 0 || ev.delta-x > 0) {
+                let next = Math.min(root.max-val, root.value + 5);
+                if (next != root.value) {
+                    root.value = next;
+                    root.value-changed(next);
+                }
+                return accept;
+            }
+            if (ev.delta-y < 0 || ev.delta-x < 0) {
+                let next = Math.max(root.min-val, root.value - 5);
+                if (next != root.value) {
+                    root.value = next;
+                    root.value-changed(next);
+                }
+                return accept;
+            }
+            reject
+        }
     }
 }
 
-component ActionTextBtn inherits Rectangle {
+// Compact iOS pill slider (no Windows blue dot) for Settings & Profiles
+component IosThinSlider inherits Rectangle {
+    in-out property <int> value: 50;
+    in property <int> min-val: 0;
+    in property <int> max-val: 100;
+    in property <int> step: 1;
+    property <float> ratio: Math.clamp((root.value - root.min-val) / Math.max(1, root.max-val - root.min-val), 0.0, 1.0);
+
+    height: 20px;
+
+    Rectangle {
+        y: 7px;
+        height: 6px;
+        width: parent.width;
+        border-radius: 3px;
+        background: #2C2C2E;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            height: parent.height;
+            width: parent.width * root.ratio;
+            border-radius: 3px;
+            background: #0A84FF;
+            animate width { duration: sta.pressed ? 0ms : 140ms; easing: ease-out; }
+        }
+    }
+
+    Rectangle {
+        y: 3px;
+        x: Math.clamp((parent.width - 14px) * root.ratio, 0px, parent.width - 14px);
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: #FFFFFF;
+        animate x { duration: sta.pressed ? 0ms : 140ms; easing: ease-out; }
+    }
+
+    sta := TouchArea {
+        mouse-cursor: pointer;
+
+        pointer-event(ev) => {
+            if (self.width <= 0px) { return; }
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                let raw = root.min-val + (self.mouse-x / self.width) * (root.max-val - root.min-val);
+                let stepped = Math.round(raw / root.step) * root.step;
+                root.value = Math.clamp(stepped, root.min-val, root.max-val);
+            }
+        }
+
+        moved => {
+            if (self.pressed && self.width > 0px) {
+                let raw = root.min-val + (self.mouse-x / self.width) * (root.max-val - root.min-val);
+                let stepped = Math.round(raw / root.step) * root.step;
+                root.value = Math.clamp(stepped, root.min-val, root.max-val);
+            }
+        }
+    }
+}
+
+component IosPillBtn inherits Rectangle {
     in property <string> label;
+    in property <bool> active: false;
     in property <bool> primary: false;
-    in property <bool> enabled: true;
     in property <bool> danger: false;
+    in property <bool> enabled: true;
     callback clicked();
 
-    height: 24px;
+    height: 26px;
     min-width: 44px;
-    border-radius: 4px;
-    background: primary ? #FFFFFF : #121214;
+    border-radius: 8px;
+    background: primary ? #0A84FF : (active ? #2C2C2E : (ta.pressed ? #262629 : #1C1C1E));
     border-width: 1px;
-    border-color: primary ? #FFFFFF : #262629;
+    border-color: primary ? #0A84FF : (active ? #48484A : #2A2A2E);
     opacity: enabled ? 1.0 : 0.4;
+    animate background, border-color { duration: 150ms; }
 
-    TouchArea {
+    ta := TouchArea {
         enabled: root.enabled;
         mouse-cursor: enabled ? pointer : default;
         clicked => { root.clicked(); }
@@ -95,9 +289,9 @@ component ActionTextBtn inherits Rectangle {
         x: 8px;
         width: parent.width - 16px;
         text: root.label;
-        color: primary ? #000000 : (danger ? #F87171 : #E4E4E7);
+        color: primary ? #FFFFFF : (danger ? #FF453A : (active ? #FFFFFF : #D1D1D6));
         font-size: 11px;
-        font-weight: primary ? 600 : 400;
+        font-weight: (primary || active) ? 600 : 400;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -113,15 +307,15 @@ component MetricRow inherits HorizontalBox {
 
     Text {
         text: root.label;
-        width: 56px;
-        color: #9CA3AF;
+        width: 52px;
+        color: #98989D;
         font-size: 11px;
         font-weight: 400;
         vertical-alignment: center;
     }
     Text {
         text: root.value;
-        color: #FFFFFF;
+        color: #F5F5F7;
         font-size: 11px;
         font-weight: 500;
         horizontal-alignment: right;
@@ -225,13 +419,17 @@ export component QuickPanelWindow inherits Window {
     callback relaunch-as-admin();
     callback hide-panel();
     callback quit-app();
+    callback dismiss-status();
 
-    title: "Mademoiselle Crabaletta Control Hardware";
-    width: 320px;
-    height: 360px;
+    property <int> mode-idx: root.active-profile == "Power Saver" ? 0 : (root.active-profile == "Balanced" ? 1 : (root.active-profile == "Performance" ? 2 : 3));
+
+    title: "Mademoiselle Crabaletta";
+    icon: @image-url("../assets/mademoiselle-crabaletta.png");
+    width: 328px;
+    height: 276px;
     no-frame: true;
     always-on-top: true;
-    background: #000000;
+    background: transparent;
 
     FocusScope {
         width: 100%;
@@ -253,7 +451,7 @@ export component QuickPanelWindow inherits Window {
             reject
         }
 
-        // Trackpad two-finger horizontal swipe anywhere on the panel switches tabs
+        // Trackpad two-finger horizontal swipe anywhere on panel switches tabs smoothly
         TouchArea {
             scroll-event(ev) => {
                 if (ev.delta-x < -2px) {
@@ -271,24 +469,24 @@ export component QuickPanelWindow inherits Window {
         Rectangle {
             width: 100%;
             height: 100%;
-            border-radius: 8px;
+            border-radius: 18px;
             border-width: 1px;
-            border-color: #1F1F1F;
-            background: #000000;
+            border-color: #2A2A2E;
+            background: #0C0C0E;
+            clip: true;
 
             VerticalBox {
                 padding: 12px;
                 spacing: 8px;
 
-                // HEADER: Quiet status dot + Scrollable 4-tab bar + Hide button
+                // TOP iOS SEGMENTED TAB BAR (animated sliding capsule + scroll wheel switch)
                 Rectangle {
                     height: 32px;
-                    border-radius: 6px;
-                    background: #0A0A0A;
+                    border-radius: 10px;
+                    background: #141416;
                     border-width: 1px;
-                    border-color: #1F1F1F;
+                    border-color: #2A2A2E;
 
-                    // Vertical mouse wheel or horizontal scroll on the tab bar switches tabs left/right
                     TouchArea {
                         scroll-event(ev) => {
                             if (ev.delta-x < 0 || ev.delta-y < 0) {
@@ -304,322 +502,484 @@ export component QuickPanelWindow inherits Window {
                     }
 
                     HorizontalBox {
-                        padding-left: 8px;
-                        padding-right: 4px;
+                        padding: 3px;
                         spacing: 4px;
+
+                        // Mademoiselle Crabaletta logo + subtle Admin/Standard status dot
+                        Rectangle {
+                            width: 22px;
+                            height: 24px;
+                            Image {
+                                source: @image-url("../assets/mademoiselle-crabaletta.png");
+                                width: 18px;
+                                height: 18px;
+                                x: 1px;
+                                y: 3px;
+                            }
+                            Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                x: 15px;
+                                y: 16px;
+                                border-radius: 3px;
+                                background: root.is-elevated ? #30D158 : #FF9F0A;
+                            }
+                        }
+
+                        // Segmented track holding animated capsule + 4 tab labels
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 24px;
+
+                            property <length> seg-w: self.width / 4;
+
+                            // Animated iOS sliding capsule
+                            Rectangle {
+                                x: parent.seg-w * root.active-tab;
+                                y: 0px;
+                                width: parent.seg-w;
+                                height: 24px;
+                                border-radius: 7px;
+                                background: #2C2C2E;
+                                border-width: 1px;
+                                border-color: #3A3A3E;
+                                animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                            }
+
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 0px;
+                                for item[idx] in ["Power", "Display", "Profiles", "Settings"] : Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 24px;
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.active-tab = idx; }
+                                    }
+                                    Text {
+                                        text: item;
+                                        color: root.active-tab == idx ? #FFFFFF : #98989D;
+                                        font-size: 11px;
+                                        font-weight: root.active-tab == idx ? 600 : 400;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        animate color { duration: 160ms; }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact iOS close pill
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: 7px;
+                            background: close_ta.pressed ? #3A3A3E : #1E1E22;
+                            animate background { duration: 120ms; }
+                            close_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.hide-panel(); }
+                            }
+                            Text {
+                                text: "×";
+                                color: #98989D;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                // SYMMETRIC VIEWPORT FOR ALL 4 TABS WITH SMOOTH HORIZONTAL SLIDE + FADE
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    // TAB 0: POWER (exact fit, zero bottom dead space)
+                    Rectangle {
+                        x: (0 - root.active-tab) * parent.width;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        opacity: root.active-tab == 0 ? 1.0 : 0.0;
+                        animate x, opacity { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                        VerticalBox {
+                            padding: 0px;
+                            spacing: 8px;
+
+                            // Animated iOS Blue Mode Segmented Selector
+                            Rectangle {
+                                height: 32px;
+                                border-radius: 10px;
+                                background: #141416;
+                                border-width: 1px;
+                                border-color: #2A2A2E;
+
+                                Rectangle {
+                                    x: 3px;
+                                    y: 3px;
+                                    width: parent.width - 6px;
+                                    height: 24px;
+
+                                    property <length> mode-w: self.width / 4;
+
+                                    Rectangle {
+                                        x: parent.mode-w * root.mode-idx;
+                                        y: 0px;
+                                        width: parent.mode-w;
+                                        height: 24px;
+                                        border-radius: 7px;
+                                        background: #0A84FF;
+                                        animate x { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                    }
+
+                                    HorizontalBox {
+                                        padding: 0px;
+                                        spacing: 0px;
+                                        for m[idx] in [
+                                            { label: "Saver", name: "Power Saver" },
+                                            { label: "Balanced", name: "Balanced" },
+                                            { label: "Perf", name: "Performance" },
+                                            { label: "Custom", name: "Custom" },
+                                        ] : Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 24px;
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.select-profile-name(m.name); }
+                                            }
+                                            Text {
+                                                text: m.label;
+                                                color: root.mode-idx == idx ? #FFFFFF : #98989D;
+                                                font-size: 11px;
+                                                font-weight: root.mode-idx == idx ? 600 : 400;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                                animate color { duration: 160ms; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Compact grouped telemetry card (fills symmetric viewport cleanly)
+                            Rectangle {
+                                vertical-stretch: 1;
+                                border-radius: 14px;
+                                background: #18181B;
+                                border-width: 1px;
+                                border-color: #2A2A2E;
+
+                                VerticalBox {
+                                    padding: 12px;
+                                    spacing: 10px;
+                                    MetricRow { label: "Cpu"; value: root.cpu-line; }
+                                    MetricRow { label: "Gpu"; value: root.gpu-line; }
+                                    MetricRow { label: "Fans"; value: root.fan-line; }
+                                    MetricRow { label: "Memory"; value: root.mem-line; }
+                                    MetricRow { label: "Battery"; value: root.bat-line; }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 1: DISPLAY (iPhone Control Center seamless capsules + vertical scroll if >2 displays)
+                    Rectangle {
+                        x: (1 - root.active-tab) * parent.width;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        opacity: root.active-tab == 1 ? 1.0 : 0.0;
+                        animate x, opacity { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
                         Rectangle {
-                            width: 6px;
-                            height: 6px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 3px;
-                            background: root.is-elevated ? #22C55E : #F59E0B;
-                        }
+                            width: 100%;
+                            height: 100%;
+                            border-radius: 14px;
+                            background: #18181B;
+                            border-width: 1px;
+                            border-color: #2A2A2E;
+                            clip: true;
 
-                        TabPill { horizontal-stretch: 1; label: "Power"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                        TabPill { horizontal-stretch: 1; label: "Display"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                        TabPill { horizontal-stretch: 1; label: "Profiles"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-                        TabPill { horizontal-stretch: 1; label: "Settings"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                            Flickable {
+                                width: 100%;
+                                height: 100%;
+                                interactive: root.displays.length > 3;
 
-                        ActionTextBtn {
-                            label: "×";
-                            min-width: 24px;
-                            clicked => { root.hide-panel(); }
+                                VerticalBox {
+                                    width: parent.width;
+                                    padding: 12px;
+                                    spacing: 8px;
+
+                                    for disp in root.displays : IosBrightnessCapsule {
+                                        name: disp.name;
+                                        status-text: disp.status;
+                                        enabled: disp.controllable;
+                                        min-val: disp.id == "internal-panel-1" ? 5 : 0;
+                                        max-val: 100;
+                                        value: disp.brightness;
+                                        value-changed(v) => {
+                                            root.set-display-brightness(disp.id, v);
+                                        }
+                                    }
+
+                                    if root.displays.length <= 1 : Rectangle {
+                                        height: 44px;
+                                        border-radius: 14px;
+                                        background: #141416;
+                                        border-width: 1px;
+                                        border-color: #242428;
+                                        HorizontalBox {
+                                            padding-left: 14px;
+                                            padding-right: 14px;
+                                            Text { text: "External"; color: #98989D; font-size: 11px; vertical-alignment: center; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            Text { text: "None"; color: #98989D; font-size: 11px; vertical-alignment: center; }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: root.displays.length <= 1 ? "Drag Laptop capsule to adjust" : (root.displays.length + " displays · drag capsule to adjust");
+                                        color: #98989D;
+                                        font-size: 11px;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
                         }
                     }
-                }
 
-                // TAB 0: POWER (Mode pills + clean telemetry rows)
-                if root.active-tab == 0 : VerticalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    vertical-stretch: 1;
-
-                    HorizontalBox {
-                        padding: 0px;
-                        spacing: 4px;
-                        ChoicePill { horizontal-stretch: 1; label: "Saver"; active: root.active-profile == "Power Saver"; clicked => { root.select-profile-name("Power Saver"); } }
-                        ChoicePill { horizontal-stretch: 1; label: "Balanced"; active: root.active-profile == "Balanced"; clicked => { root.select-profile-name("Balanced"); } }
-                        ChoicePill { horizontal-stretch: 1; label: "Perf"; active: root.active-profile == "Performance"; clicked => { root.select-profile-name("Performance"); } }
-                        ChoicePill { horizontal-stretch: 1; label: "Custom"; active: root.active-profile == "Custom"; clicked => { root.select-profile-name("Custom"); } }
-                    }
-
+                    // TAB 2: PROFILES (symmetric viewport + vertical scroll inside card)
                     Rectangle {
-                        border-radius: 8px;
-                        background: #0A0A0A;
-                        border-width: 1px;
-                        border-color: #1F1F1F;
+                        x: (2 - root.active-tab) * parent.width;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        opacity: root.active-tab == 2 ? 1.0 : 0.0;
+                        animate x, opacity { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
                         VerticalBox {
-                            padding: 12px;
+                            padding: 0px;
                             spacing: 8px;
-                            MetricRow { label: "Cpu"; value: root.cpu-line; }
-                            MetricRow { label: "Gpu"; value: root.gpu-line; }
-                            MetricRow { label: "Fans"; value: root.fan-line; }
-                            MetricRow { label: "Memory"; value: root.mem-line; }
-                            MetricRow { label: "Battery"; value: root.bat-line; }
-                        }
-                    }
 
-                    Rectangle { vertical-stretch: 1; }
-
-                    HorizontalBox {
-                        padding: 0px;
-                        spacing: 8px;
-                        height: 24px;
-                        Text {
-                            text: root.status-note != "" ? root.status-note : (root.active-profile + " · " + root.power-source);
-                            color: #9CA3AF;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-                        if !root.is-elevated : ActionTextBtn {
-                            label: "Admin";
-                            clicked => { root.relaunch-as-admin(); }
-                        }
-                    }
-                }
-
-                // TAB 1: DISPLAY (Laptop + External Monitors brightness)
-                if root.active-tab == 1 : VerticalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    vertical-stretch: 1;
-
-                    ListView {
-                        vertical-stretch: 1;
-                        for disp in root.displays : Rectangle {
-                            height: 64px;
-                            border-radius: 8px;
-                            background: #0A0A0A;
-                            border-width: 1px;
-                            border-color: #1F1F1F;
-
-                            VerticalBox {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                padding-top: 8px;
-                                padding-bottom: 8px;
-                                spacing: 4px;
+                            // Horizontal scrollable profile selector
+                            Flickable {
+                                height: 26px;
+                                interactive: true;
                                 HorizontalBox {
                                     padding: 0px;
-                                    spacing: 8px;
-                                    Text {
-                                        text: disp.name;
-                                        color: #FFFFFF;
-                                        font-size: 11px;
-                                        font-weight: 500;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                        overflow: elide;
-                                    }
-                                    Text {
-                                        text: disp.controllable ? (disp.brightness + "%") : disp.status;
-                                        color: disp.controllable ? #FFFFFF : #9CA3AF;
-                                        font-size: 11px;
-                                        font-weight: 500;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                                Slider {
-                                    minimum: 0;
-                                    maximum: 100;
-                                    enabled: disp.controllable;
-                                    value: disp.brightness;
-                                    changed(val) => {
-                                        root.set-display-brightness(disp.id, Math.round(val));
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if root.displays.length <= 1 : Rectangle {
-                        height: 32px;
-                        border-radius: 6px;
-                        background: #0A0A0A;
-                        border-width: 1px;
-                        border-color: #1F1F1F;
-                        HorizontalBox {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            Text { text: "External"; color: #9CA3AF; font-size: 11px; vertical-alignment: center; }
-                            Rectangle { horizontal-stretch: 1; }
-                            Text { text: "None"; color: #9CA3AF; font-size: 11px; vertical-alignment: center; }
-                        }
-                    }
-
-                    Text {
-                        text: root.status-note != "" ? root.status-note : (root.displays.length + " display detected");
-                        color: #9CA3AF;
-                        font-size: 11px;
-                        overflow: elide;
-                    }
-                }
-
-                // TAB 2: PROFILES
-                if root.active-tab == 2 : VerticalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    vertical-stretch: 1;
-
-                    // Horizontal scrollable profile selector
-                    Flickable {
-                        height: 28px;
-                        interactive: true;
-                        HorizontalBox {
-                            padding: 0px;
-                            spacing: 4px;
-                            for prof in root.profiles : ChoicePill {
-                                min-width: 71px;
-                                label: prof.name == "Power Saver" ? "Saver" : (prof.name == "Performance" ? "Perf" : prof.name);
-                                active: prof.id == root.edit-profile-id;
-                                clicked => { root.select-edit-profile(prof.id); }
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        vertical-stretch: 1;
-                        border-radius: 8px;
-                        background: #0A0A0A;
-                        border-width: 1px;
-                        border-color: #1F1F1F;
-
-                        VerticalBox {
-                            padding: 12px;
-                            spacing: 8px;
-
-                            if !root.edit-is-builtin : HorizontalBox {
-                                padding: 0px;
-                                spacing: 8px;
-                                Text { text: "Name"; width: 48px; color: #9CA3AF; font-size: 11px; vertical-alignment: center; }
-                                LineEdit { text <=> root.edit-name; }
-                            }
-
-                            HorizontalBox {
-                                padding: 0px;
-                                spacing: 8px;
-                                VerticalBox {
-                                    padding: 0px;
                                     spacing: 4px;
-                                    horizontal-stretch: 1;
-                                    Text { text: "Ac bright " + root.edit-ac-brightness + "%"; color: #E4E4E7; font-size: 11px; }
-                                    Slider { minimum: 5; maximum: 100; value: root.edit-ac-brightness; changed(v) => { root.edit-ac-brightness = Math.round(v); } }
+                                    for prof in root.profiles : IosPillBtn {
+                                        min-width: 72px;
+                                        label: prof.name == "Power Saver" ? "Saver" : (prof.name == "Performance" ? "Perf" : prof.name);
+                                        active: prof.id == root.edit-profile-id;
+                                        clicked => { root.select-edit-profile(prof.id); }
+                                    }
                                 }
-                                VerticalBox {
-                                    padding: 0px;
-                                    spacing: 4px;
-                                    horizontal-stretch: 1;
-                                    Text { text: "Bat bright " + root.edit-bat-brightness + "%"; color: #E4E4E7; font-size: 11px; }
-                                    Slider { minimum: 5; maximum: 100; value: root.edit-bat-brightness; changed(v) => { root.edit-bat-brightness = Math.round(v); } }
+                            }
+
+                            // Scrollable profile policy card
+                            Rectangle {
+                                vertical-stretch: 1;
+                                border-radius: 14px;
+                                background: #18181B;
+                                border-width: 1px;
+                                border-color: #2A2A2E;
+                                clip: true;
+
+                                Flickable {
+                                    width: 100%;
+                                    height: 100%;
+                                    interactive: true;
+
+                                    VerticalBox {
+                                        width: parent.width;
+                                        padding: 12px;
+                                        spacing: 10px;
+
+                                        if !root.edit-is-builtin : HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 8px;
+                                            Text { text: "Name"; width: 44px; color: #98989D; font-size: 11px; vertical-alignment: center; }
+                                            LineEdit { text <=> root.edit-name; }
+                                        }
+
+                                        VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px;
+                                            HorizontalBox {
+                                                padding: 0px;
+                                                Text { text: "Ac bright"; color: #98989D; font-size: 11px; }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                Text { text: root.edit-ac-brightness + "%"; color: #F5F5F7; font-size: 11px; font-weight: 500; }
+                                            }
+                                            IosThinSlider { min-val: 5; max-val: 100; value <=> root.edit-ac-brightness; }
+                                        }
+
+                                        VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px;
+                                            HorizontalBox {
+                                                padding: 0px;
+                                                Text { text: "Bat bright"; color: #98989D; font-size: 11px; }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                Text { text: root.edit-bat-brightness + "%"; color: #F5F5F7; font-size: 11px; font-weight: 500; }
+                                            }
+                                            IosThinSlider { min-val: 5; max-val: 100; value <=> root.edit-bat-brightness; }
+                                        }
+
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 6px;
+                                            Text { text: "Ac cpu"; width: 44px; color: #98989D; font-size: 11px; vertical-alignment: center; }
+                                            IosPillBtn { horizontal-stretch: 1; label: "Low"; active: root.edit-ac-cpu-pref == 0; clicked => { root.edit-ac-cpu-pref = 0; } }
+                                            IosPillBtn { horizontal-stretch: 1; label: "Bal"; active: root.edit-ac-cpu-pref == 1; clicked => { root.edit-ac-cpu-pref = 1; } }
+                                            IosPillBtn { horizontal-stretch: 1; label: "Perf"; active: root.edit-ac-cpu-pref == 2; clicked => { root.edit-ac-cpu-pref = 2; } }
+                                        }
+
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 6px;
+                                            Text { text: "Bat cpu"; width: 44px; color: #98989D; font-size: 11px; vertical-alignment: center; }
+                                            IosPillBtn { horizontal-stretch: 1; label: "Low"; active: root.edit-bat-cpu-pref == 0; clicked => { root.edit-bat-cpu-pref = 0; } }
+                                            IosPillBtn { horizontal-stretch: 1; label: "Bal"; active: root.edit-bat-cpu-pref == 1; clicked => { root.edit-bat-cpu-pref = 1; } }
+                                            IosPillBtn { horizontal-stretch: 1; label: "Perf"; active: root.edit-bat-cpu-pref == 2; clicked => { root.edit-bat-cpu-pref = 2; } }
+                                        }
+
+                                        VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px;
+                                            HorizontalBox {
+                                                padding: 0px;
+                                                Text { text: "Thermal target"; color: #98989D; font-size: 11px; }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                Text { text: root.edit-thermal-target + "°C"; color: #F5F5F7; font-size: 11px; font-weight: 500; }
+                                            }
+                                            IosThinSlider { min-val: 65; max-val: 95; value <=> root.edit-thermal-target; }
+                                        }
+                                    }
                                 }
                             }
 
                             HorizontalBox {
-                                padding: 0px;
-                                spacing: 8px;
-                                Text { text: "Ac cpu"; width: 48px; color: #9CA3AF; font-size: 11px; vertical-alignment: center; }
-                                ChoicePill { horizontal-stretch: 1; label: "Low"; active: root.edit-ac-cpu-pref == 0; clicked => { root.edit-ac-cpu-pref = 0; } }
-                                ChoicePill { horizontal-stretch: 1; label: "Bal"; active: root.edit-ac-cpu-pref == 1; clicked => { root.edit-ac-cpu-pref = 1; } }
-                                ChoicePill { horizontal-stretch: 1; label: "Perf"; active: root.edit-ac-cpu-pref == 2; clicked => { root.edit-ac-cpu-pref = 2; } }
-                            }
-
-                            HorizontalBox {
-                                padding: 0px;
-                                spacing: 8px;
-                                Text { text: "Bat cpu"; width: 48px; color: #9CA3AF; font-size: 11px; vertical-alignment: center; }
-                                ChoicePill { horizontal-stretch: 1; label: "Low"; active: root.edit-bat-cpu-pref == 0; clicked => { root.edit-bat-cpu-pref = 0; } }
-                                ChoicePill { horizontal-stretch: 1; label: "Bal"; active: root.edit-bat-cpu-pref == 1; clicked => { root.edit-bat-cpu-pref = 1; } }
-                                ChoicePill { horizontal-stretch: 1; label: "Perf"; active: root.edit-bat-cpu-pref == 2; clicked => { root.edit-bat-cpu-pref = 2; } }
-                            }
-
-                            VerticalBox {
                                 padding: 0px;
                                 spacing: 4px;
-                                Text { text: "Thermal target " + root.edit-thermal-target + "°C"; color: #E4E4E7; font-size: 11px; }
-                                Slider { minimum: 65; maximum: 95; value: root.edit-thermal-target; changed(v) => { root.edit-thermal-target = Math.round(v); } }
-                            }
-
-                            Rectangle { vertical-stretch: 1; }
-                        }
-                    }
-
-                    HorizontalBox {
-                        padding: 0px;
-                        spacing: 4px;
-                        ActionTextBtn { label: "Apply"; clicked => { root.select-profile-id(root.edit-profile-id); } }
-                        ActionTextBtn { label: "New"; clicked => { root.new-custom-profile(); } }
-                        ActionTextBtn { label: "Dup"; clicked => { root.duplicate-edit-profile(); } }
-                        ActionTextBtn { label: "Del"; enabled: !root.edit-is-builtin; danger: true; clicked => { root.delete-edit-profile(); } }
-                        Rectangle { horizontal-stretch: 1; }
-                        ActionTextBtn { label: "Save"; primary: true; clicked => { root.save-edit-profile(); } }
-                    }
-                }
-
-                // TAB 3: SETTINGS
-                if root.active-tab == 3 : VerticalBox {
-                    padding: 0px;
-                    spacing: 8px;
-                    vertical-stretch: 1;
-
-                    Rectangle {
-                        vertical-stretch: 1;
-                        border-radius: 8px;
-                        background: #0A0A0A;
-                        border-width: 1px;
-                        border-color: #1F1F1F;
-
-                        VerticalBox {
-                            padding: 12px;
-                            spacing: 8px;
-
-                            CheckBox { text: "Start with Windows"; checked <=> root.set-autostart; }
-                            CheckBox { text: "Start in tray"; checked <=> root.set-start-min; }
-                            CheckBox { text: "Minimize to tray"; checked <=> root.set-min-tray; }
-
-                            VerticalBox {
-                                padding: 0px;
-                                spacing: 4px;
-                                Text { text: "Poll interval " + root.set-polling-ms + " ms"; color: #E4E4E7; font-size: 11px; }
-                                Slider {
-                                    minimum: 500;
-                                    maximum: 5000;
-                                    value: root.set-polling-ms;
-                                    changed(v) => { root.set-polling-ms = Math.round(v / 250) * 250; }
-                                }
-                            }
-
-                            HorizontalBox {
-                                padding: 0px;
-                                spacing: 8px;
-                                Text {
-                                    text: root.is-elevated ? "Privilege · Admin" : "Privilege · Standard";
-                                    color: root.is-elevated ? #22C55E : #F59E0B;
-                                    font-size: 11px;
-                                    vertical-alignment: center;
-                                }
+                                IosPillBtn { label: "Apply"; clicked => { root.select-profile-id(root.edit-profile-id); } }
+                                IosPillBtn { label: "New"; clicked => { root.new-custom-profile(); } }
+                                IosPillBtn { label: "Dup"; clicked => { root.duplicate-edit-profile(); } }
+                                IosPillBtn { label: "Del"; enabled: !root.edit-is-builtin; danger: true; clicked => { root.delete-edit-profile(); } }
                                 Rectangle { horizontal-stretch: 1; }
-                                if !root.is-elevated : ActionTextBtn {
-                                    label: "Elevate";
-                                    clicked => { root.relaunch-as-admin(); }
-                                }
+                                IosPillBtn { label: "Save"; primary: true; clicked => { root.save-edit-profile(); } }
                             }
-
-                            Rectangle { vertical-stretch: 1; }
                         }
                     }
 
-                    HorizontalBox {
-                        padding: 0px;
-                        spacing: 4px;
-                        ActionTextBtn { label: "Defaults"; clicked => { root.restore-defaults(); } }
-                        ActionTextBtn { label: "Exit"; danger: true; clicked => { root.quit-app(); } }
-                        Rectangle { horizontal-stretch: 1; }
-                        ActionTextBtn { label: "Save"; primary: true; clicked => { root.save-settings(); } }
+                    // TAB 3: SETTINGS (symmetric viewport + vertical scroll + iOS toggles)
+                    Rectangle {
+                        x: (3 - root.active-tab) * parent.width;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        opacity: root.active-tab == 3 ? 1.0 : 0.0;
+                        animate x, opacity { duration: 220ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                        VerticalBox {
+                            padding: 0px;
+                            spacing: 8px;
+
+                            Rectangle {
+                                vertical-stretch: 1;
+                                border-radius: 14px;
+                                background: #18181B;
+                                border-width: 1px;
+                                border-color: #2A2A2E;
+                                clip: true;
+
+                                Flickable {
+                                    width: 100%;
+                                    height: 100%;
+                                    interactive: true;
+
+                                    VerticalBox {
+                                        width: parent.width;
+                                        padding: 12px;
+                                        spacing: 10px;
+
+                                        IosSwitch { label: "Start with Windows"; checked <=> root.set-autostart; }
+                                        IosSwitch { label: "Start in tray"; checked <=> root.set-start-min; }
+                                        IosSwitch { label: "Minimize to tray"; checked <=> root.set-min-tray; }
+
+                                        VerticalBox {
+                                            padding: 0px;
+                                            spacing: 4px;
+                                            HorizontalBox {
+                                                padding: 0px;
+                                                Text { text: "Poll interval"; color: #98989D; font-size: 11px; }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                Text { text: root.set-polling-ms + " ms"; color: #F5F5F7; font-size: 11px; font-weight: 500; }
+                                            }
+                                            IosThinSlider { min-val: 500; max-val: 5000; step: 250; value <=> root.set-polling-ms; }
+                                        }
+
+                                        HorizontalBox {
+                                            padding: 0px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: root.is-elevated ? "Privilege · Admin" : "Privilege · Standard";
+                                                color: root.is-elevated ? #30D158 : #FF9F0A;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            if !root.is-elevated : IosPillBtn {
+                                                label: "Elevate";
+                                                clicked => { root.relaunch-as-admin(); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 4px;
+                                IosPillBtn { label: "Defaults"; clicked => { root.restore-defaults(); } }
+                                IosPillBtn { label: "Exit"; danger: true; clicked => { root.quit-app(); } }
+                                Rectangle { horizontal-stretch: 1; }
+                                IosPillBtn { label: "Save"; primary: true; clicked => { root.save-settings(); } }
+                            }
+                        }
                     }
+                }
+            }
+
+            // Quiet floating pill toast (renders ONLY when status-note != "", zero reserved dead space)
+            if root.status-note != "" : Rectangle {
+                x: 24px;
+                y: parent.height - 34px;
+                width: parent.width - 48px;
+                height: 24px;
+                border-radius: 12px;
+                background: #242428;
+                border-width: 1px;
+                border-color: #3A3A3E;
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dismiss-status(); }
+                }
+
+                Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: root.status-note;
+                    color: #F5F5F7;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
         }

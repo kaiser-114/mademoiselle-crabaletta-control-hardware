@@ -37,6 +37,8 @@ struct DdcCacheState {
 }
 
 static DDC_CACHE: OnceLock<Mutex<DdcCacheState>> = OnceLock::new();
+static EDID_NAME_CACHE: OnceLock<Mutex<std::collections::HashMap<String, String>>> =
+    OnceLock::new();
 
 fn ddc_cache() -> &'static Mutex<DdcCacheState> {
     DDC_CACHE.get_or_init(|| {
@@ -45,6 +47,65 @@ fn ddc_cache() -> &'static Mutex<DdcCacheState> {
             probes: Vec::new(),
         })
     })
+}
+
+fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
+    if edid.len() < 128 {
+        return None;
+    }
+    for offset in [54usize, 72, 90, 108] {
+        let block = edid.get(offset..offset + 18)?;
+        if block[0] == 0x00 && block[1] == 0x00 && block[2] == 0x00 && block[3] == 0xFC {
+            let raw = String::from_utf8_lossy(&block[5..18]);
+            let cleaned = raw
+                .trim_matches(|c: char| c == '\n' || c == '\r' || c == '\0' || c.is_whitespace())
+                .to_string();
+            if !cleaned.is_empty() {
+                return Some(cleaned);
+            }
+        }
+    }
+    None
+}
+
+fn read_edid_monitor_name(mon_id: &str) -> Option<String> {
+    if mon_id.is_empty() {
+        return None;
+    }
+    let cache = EDID_NAME_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(mon_id) {
+            return (!cached.is_empty()).then(|| cached.clone());
+        }
+    }
+
+    // `mon_id` from EDD_GET_DEVICE_INTERFACE_NAME looks like `\\?\DISPLAY#MSI5BC2#5&2bf540fa&0&UID4352#{...}`
+    let parts: Vec<&str> = mon_id
+        .split(['#', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut found: Option<String> = None;
+    if let Some(pos) = parts
+        .iter()
+        .position(|p| p.eq_ignore_ascii_case("DISPLAY") || p.eq_ignore_ascii_case("MONITOR"))
+    {
+        if let (Some(model), Some(inst)) = (parts.get(pos + 1), parts.get(pos + 2)) {
+            let reg_path =
+                format!(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{model}\{inst}\Device Parameters");
+            if let Ok(key) =
+                winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(&reg_path)
+            {
+                if let Ok(raw) = key.get_raw_value("EDID") {
+                    found = parse_edid_monitor_name(&raw.bytes);
+                }
+            }
+        }
+    }
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(mon_id.to_string(), found.clone().unwrap_or_default());
+    }
+    found
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -561,7 +622,15 @@ fn enumerate_displays_with_probes(
             } else {
                 utf16_cstr_to_string(&mon_dev.DeviceID)
             };
-            (if m.is_empty() { dev_name.clone() } else { m }, id)
+            let friendly = read_edid_monitor_name(&id).unwrap_or(m);
+            (
+                if friendly.is_empty() {
+                    dev_name.clone()
+                } else {
+                    friendly
+                },
+                id,
+            )
         } else {
             (dev_name.clone(), String::new())
         };

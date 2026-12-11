@@ -15,7 +15,8 @@ use winreg::RegKey;
 use crate::error::{FurinaError, FurinaResult};
 
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const ENTRY_NAME: &str = "FurinaControlCenter";
+const ENTRY_NAME: &str = "MademoiselleCrabaletta";
+const LEGACY_ENTRY_NAME: &str = "FurinaControlCenter";
 
 /// Registers or removes Furina Control Center from Windows current-user startup (`HKCU\...\Run`).
 pub fn sync_windows_autostart(enabled: bool) -> FurinaResult<()> {
@@ -26,6 +27,10 @@ pub fn sync_windows_autostart(enabled: bool) -> FurinaResult<()> {
             provider: "WindowsAutostart".to_string(),
             message: format!("Failed to open HKCU Run registry key: {e}"),
         })?;
+
+    if key.get_value::<String, _>(LEGACY_ENTRY_NAME).is_ok() {
+        let _ = key.delete_value(LEGACY_ENTRY_NAME);
+    }
 
     if enabled {
         let exe_path = std::env::current_exe().map_err(|e| FurinaError::Provider {

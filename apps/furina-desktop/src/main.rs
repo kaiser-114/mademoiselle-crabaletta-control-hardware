@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use furina_core::core::state::AppState;
 use furina_core::domain::device::PowerSource;
@@ -96,9 +98,7 @@ fn acquire_single_instance_or_focus() -> Option<windows::Win32::Foundation::HAND
     let handle = unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) }.ok()?;
     // SAFETY: `GetLastError` inspects the result of `CreateMutexW` on this thread.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        let title: Vec<u16> = "Mademoiselle Crabaletta Control Hardware\0"
-            .encode_utf16()
-            .collect();
+        let title: Vec<u16> = "Mademoiselle Crabaletta\0".encode_utf16().collect();
         // SAFETY: `title` is NUL-terminated UTF-16; `FindWindowW` returns null or existing HWND.
         if let Ok(hwnd) = unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) } {
             if !hwnd.0.is_null() {
@@ -136,17 +136,24 @@ fn position_near_bottom_right(window: &QuickPanelWindow) {
         let w = if size.width > 0 {
             size.width as i32
         } else {
-            (320.0 * sf) as i32
+            (328.0 * sf) as i32
         };
         let h = if size.height > 0 {
             size.height as i32
         } else {
-            (360.0 * sf) as i32
+            (276.0 * sf) as i32
         };
         let x = (work.right - w - 12).max(work.left);
         let y = (work.bottom - h - 12).max(work.top);
         window.window().set_position(PhysicalPosition::new(x, y));
     }
+}
+
+#[derive(Default)]
+struct BrightnessQueue {
+    pending: HashMap<String, u8>,
+    last_drag: Option<Instant>,
+    shutting_down: bool,
 }
 
 #[derive(Clone, Default)]
@@ -160,6 +167,8 @@ struct UiHandles {
     qp: Rc<RefCell<Option<QuickPanelWindow>>>,
     weak_refs: Arc<Mutex<WeakUiRefs>>,
     gate: Arc<(Mutex<VisibilityGate>, Condvar)>,
+    brightness_q: Arc<(Mutex<BrightnessQueue>, Condvar)>,
+    toast_seq: Arc<AtomicU64>,
     #[cfg(windows)]
     instance_guard: Rc<RefCell<Option<windows::Win32::Foundation::HANDLE>>>,
 }
@@ -171,9 +180,36 @@ impl UiHandles {
         g.panel_visible = visible;
         cvar.notify_all();
     }
+
+    fn show_toast(&self, msg: String) {
+        if let Some(q) = self.qp.borrow().as_ref() {
+            q.set_status_note(msg.into());
+        }
+        let seq = self.toast_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let seq_ref = self.toast_seq.clone();
+        let refs = self.weak_refs.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2500));
+            if seq_ref.load(Ordering::Relaxed) == seq {
+                if let Ok(r) = refs.lock() {
+                    if let Some(w) = r.qp.clone() {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(q) = w.upgrade() {
+                                q.set_status_note("".into());
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    }
 }
 
-fn push_telemetry_to_ui(snap: &TelemetrySnapshot, qp_opt: Option<&QuickPanelWindow>) {
+fn push_telemetry_to_ui(
+    snap: &TelemetrySnapshot,
+    qp_opt: Option<&QuickPanelWindow>,
+    dragging_now: bool,
+) {
     let Some(qp) = qp_opt else { return };
 
     let power_str = match snap.power_source {
@@ -220,22 +256,61 @@ fn push_telemetry_to_ui(snap: &TelemetrySnapshot, qp_opt: Option<&QuickPanelWind
     qp.set_mem_line(mem_line.into());
     qp.set_bat_line(bat_line.into());
 
+    let current_model = qp.get_displays();
+    let can_update_in_place = current_model.row_count() == snap.displays.len()
+        && snap.displays.iter().enumerate().all(|(idx, disp)| {
+            current_model
+                .row_data(idx)
+                .map(|r| r.id.as_str() == disp.id)
+                .unwrap_or(false)
+        });
+
+    if can_update_in_place {
+        if let Some(vec_model) = current_model
+            .as_any()
+            .downcast_ref::<VecModel<DisplayRow>>()
+        {
+            for (idx, disp) in snap.displays.iter().enumerate() {
+                if let Some(mut row) = vec_model.row_data(idx) {
+                    row.name = disp.name.clone().into();
+                    row.details =
+                        format!("{} · {} Hz", disp.resolution, disp.refresh_rate_hz).into();
+                    row.status = disp.status_label.clone().into();
+                    row.controllable = disp.brightness_controllable;
+                    if !dragging_now {
+                        row.brightness = disp.brightness_percent.unwrap_or(0) as i32;
+                    }
+                    vec_model.set_row_data(idx, row);
+                }
+            }
+            return;
+        }
+    }
+
+    let existing_brightness: HashMap<String, i32> = if dragging_now {
+        (0..current_model.row_count())
+            .filter_map(|i| current_model.row_data(i))
+            .map(|r| (r.id.to_string(), r.brightness))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
     let disp_rows: Vec<DisplayRow> = snap
         .displays
         .iter()
         .map(|disp| {
-            let label = if disp.is_internal {
-                "Laptop".to_string()
-            } else {
-                disp.name.clone()
-            };
+            let brightness = existing_brightness
+                .get(&disp.id)
+                .copied()
+                .unwrap_or_else(|| disp.brightness_percent.unwrap_or(0) as i32);
             DisplayRow {
                 id: disp.id.clone().into(),
-                name: label.into(),
+                name: disp.name.clone().into(),
                 details: format!("{} · {} Hz", disp.resolution, disp.refresh_rate_hz).into(),
                 status: disp.status_label.clone().into(),
                 controllable: disp.brightness_controllable,
-                brightness: disp.brightness_percent.unwrap_or(0) as i32,
+                brightness,
             }
         })
         .collect();
@@ -311,7 +386,7 @@ fn sync_full_bootstrap_to_ui(
         qp.set_is_elevated(furina_core::providers::windows::autostart::is_process_elevated());
     }
 
-    push_telemetry_to_ui(&boot.telemetry, qp_borrow.as_ref());
+    push_telemetry_to_ui(&boot.telemetry, qp_borrow.as_ref(), false);
 }
 
 fn find_profile_id_by_name(app_state: &AppState, name: &str) -> Option<String> {
@@ -330,9 +405,7 @@ fn activate_profile_by_id(app_state: &AppState, handles: &UiHandles, profile_id:
         Err(err) => err.to_string(),
     };
     sync_full_bootstrap_to_ui(app_state, handles, Some(profile_id));
-    if let Some(qp) = handles.qp.borrow().as_ref() {
-        qp.set_status_note(msg.into());
-    }
+    handles.show_toast(msg);
 }
 
 fn hide_panel_to_tray(handles: &UiHandles) {
@@ -363,6 +436,11 @@ fn trigger_shutdown(app_state: &AppState, handles: &UiHandles) {
         g.shutting_down = true;
         cvar.notify_all();
     }
+    let (b_lock, b_cvar) = &*handles.brightness_q;
+    if let Ok(mut b) = b_lock.lock() {
+        b.shutting_down = true;
+        b_cvar.notify_all();
+    }
     let _ = slint::quit_event_loop();
 }
 
@@ -390,7 +468,6 @@ fn ensure_quick_panel(
         qp.on_select_profile_id(move |id| activate_profile_by_id(&state, &h, id.as_str()));
     }
     {
-        let state = app_state.clone();
         let h = handles.clone();
         qp.on_set_display_brightness(move |id, val| {
             let clamped = if id.as_str() == "internal-panel-1" {
@@ -398,30 +475,25 @@ fn ensure_quick_panel(
             } else {
                 val.clamp(0, 100) as u8
             };
-            let res = state
-                .profile_engine
-                .set_display_brightness(id.as_str(), clamped);
-            let ok = res.is_ok();
-            let msg = match res {
-                Ok(r) => r.message,
-                Err(e) => e.to_string(),
-            };
             if let Some(q) = h.qp.borrow().as_ref() {
-                if ok {
-                    let rows = q.get_displays();
-                    if let Some(vec_model) = rows.as_any().downcast_ref::<VecModel<DisplayRow>>() {
-                        for idx in 0..vec_model.row_count() {
-                            if let Some(mut row) = vec_model.row_data(idx) {
-                                if row.id == id {
-                                    row.brightness = i32::from(clamped);
-                                    vec_model.set_row_data(idx, row);
-                                    break;
-                                }
+                let rows = q.get_displays();
+                if let Some(vec_model) = rows.as_any().downcast_ref::<VecModel<DisplayRow>>() {
+                    for idx in 0..vec_model.row_count() {
+                        if let Some(mut row) = vec_model.row_data(idx) {
+                            if row.id == id {
+                                row.brightness = i32::from(clamped);
+                                vec_model.set_row_data(idx, row);
+                                break;
                             }
                         }
                     }
                 }
-                q.set_status_note(msg.into());
+            }
+            let (lock, cvar) = &*h.brightness_q;
+            if let Ok(mut b) = lock.lock() {
+                b.pending.insert(id.to_string(), clamped);
+                b.last_drag = Some(Instant::now());
+                cvar.notify_one();
             }
         });
     }
@@ -444,9 +516,7 @@ fn ensure_quick_panel(
                 Err(e) => (e.to_string(), None),
             };
             sync_full_bootstrap_to_ui(&state, &h, new_id.as_deref());
-            if let Some(q) = h.qp.borrow().as_ref() {
-                q.set_status_note(msg.into());
-            }
+            h.show_toast(msg);
         });
     }
     {
@@ -463,9 +533,7 @@ fn ensure_quick_panel(
                 Err(e) => (e.to_string(), None),
             };
             sync_full_bootstrap_to_ui(&state, &h, new_id.as_deref());
-            if let Some(q) = h.qp.borrow().as_ref() {
-                q.set_status_note(msg.into());
-            }
+            h.show_toast(msg);
         });
     }
     {
@@ -482,9 +550,7 @@ fn ensure_quick_panel(
                 Err(e) => e.to_string(),
             };
             sync_full_bootstrap_to_ui(&state, &h, None);
-            if let Some(q) = h.qp.borrow().as_ref() {
-                q.set_status_note(msg.into());
-            }
+            h.show_toast(msg);
         });
     }
     {
@@ -533,9 +599,7 @@ fn ensure_quick_panel(
                 Err(e) => e.to_string(),
             };
             sync_full_bootstrap_to_ui(&state, &h, Some(&id));
-            if let Some(q) = h.qp.borrow().as_ref() {
-                q.set_status_note(msg.into());
-            }
+            h.show_toast(msg);
         });
     }
     {
@@ -547,9 +611,7 @@ fn ensure_quick_panel(
                 Err(e) => e.to_string(),
             };
             sync_full_bootstrap_to_ui(&state, &h, None);
-            if let Some(q) = h.qp.borrow().as_ref() {
-                q.set_status_note(msg.into());
-            }
+            h.show_toast(msg);
         });
     }
     {
@@ -576,9 +638,7 @@ fn ensure_quick_panel(
                 Err(e) => e.to_string(),
             };
             sync_full_bootstrap_to_ui(&state, &h, None);
-            if let Some(q) = h.qp.borrow().as_ref() {
-                q.set_status_note(msg.into());
-            }
+            h.show_toast(msg);
         });
     }
     {
@@ -608,6 +668,15 @@ fn ensure_quick_panel(
                         }
                     }
                 }
+            }
+        });
+    }
+    {
+        let h = handles.clone();
+        qp.on_dismiss_status(move || {
+            h.toast_seq.fetch_add(1, Ordering::Relaxed);
+            if let Some(q) = h.qp.borrow().as_ref() {
+                q.set_status_note("".into());
             }
         });
     }
@@ -693,19 +762,66 @@ fn main() -> Result<(), slint::PlatformError> {
     tray.set_active_profile(active_name.into());
     tray.set_mode_badge(if app_state.is_mock { "Demo" } else { "Live" }.into());
 
+    let brightness_q = Arc::new((Mutex::new(BrightnessQueue::default()), Condvar::new()));
+
     let handles = UiHandles {
         tray: tray.as_weak(),
         qp: Rc::new(RefCell::new(None)),
         weak_refs: Arc::new(Mutex::new(WeakUiRefs::default())),
         gate: gate.clone(),
+        brightness_q: brightness_q.clone(),
+        toast_seq: Arc::new(AtomicU64::new(0)),
         #[cfg(windows)]
         instance_guard: Rc::new(RefCell::new(Some(instance_guard))),
+    };
+
+    // Dedicated coalescing brightness worker so dragging DDC/CI & WMI bars runs at 60fps
+    let brightness_worker = {
+        let state = app_state.clone();
+        let bq = brightness_q.clone();
+        let weak_refs = handles.weak_refs.clone();
+        std::thread::spawn(move || loop {
+            let batch: Vec<(String, u8)> = {
+                let (lock, cvar) = &*bq;
+                let mut g = lock.lock().expect("brightness lock");
+                while g.pending.is_empty() && !g.shutting_down {
+                    g = cvar.wait(g).expect("brightness condvar");
+                }
+                if g.shutting_down {
+                    break;
+                }
+                std::mem::take(&mut g.pending).into_iter().collect()
+            };
+            // Coalesce rapid drag events slightly before dispatching slow I2C/DDC calls
+            std::thread::sleep(Duration::from_millis(30));
+            let final_batch: Vec<(String, u8)> = {
+                let (lock, _) = &*bq;
+                let mut g = lock.lock().expect("brightness lock");
+                let mut merged: HashMap<String, u8> = batch.into_iter().collect();
+                for (k, v) in std::mem::take(&mut g.pending) {
+                    merged.insert(k, v);
+                }
+                merged.into_iter().collect()
+            };
+            for (id, val) in final_batch {
+                if let Err(err) = state.profile_engine.set_display_brightness(&id, val) {
+                    let msg = err.to_string();
+                    let refs = weak_refs.lock().map(|r| r.clone()).unwrap_or_default();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(q) = refs.qp.as_ref().and_then(|w| w.upgrade()) {
+                            q.set_status_note(msg.into());
+                        }
+                    });
+                }
+            }
+        })
     };
 
     // On-demand telemetry thread: checks lightweight AC/Battery status every 3s when tray-only (~0% CPU).
     let worker_handle = {
         let state = app_state.clone();
         let gate_ref = gate.clone();
+        let bq_ref = brightness_q.clone();
         let weak_refs = handles.weak_refs.clone();
         std::thread::spawn(move || {
             let mut last_power_source: Option<PowerSource> = None;
@@ -763,10 +879,18 @@ fn main() -> Result<(), slint::PlatformError> {
                         last_power_source = Some(current);
                     }
 
+                    let dragging_now = bq_ref
+                        .0
+                        .lock()
+                        .ok()
+                        .and_then(|b| b.last_drag)
+                        .map(|t| t.elapsed() < Duration::from_millis(800))
+                        .unwrap_or(false);
+
                     let refs = weak_refs.lock().map(|r| r.clone()).unwrap_or_default();
                     let _ = slint::invoke_from_event_loop(move || {
                         let qp_up = refs.qp.as_ref().and_then(|w| w.upgrade());
-                        push_telemetry_to_ui(&snap, qp_up.as_ref());
+                        push_telemetry_to_ui(&snap, qp_up.as_ref(), dragging_now);
                         if let (Some(msg), Some(q)) = (auto_msg, qp_up.as_ref()) {
                             q.set_status_note(msg.into());
                         }
@@ -825,7 +949,12 @@ fn main() -> Result<(), slint::PlatformError> {
         g.shutting_down = true;
         gate.1.notify_all();
     }
+    if let Ok(mut b) = brightness_q.0.lock() {
+        b.shutting_down = true;
+        brightness_q.1.notify_all();
+    }
     let _ = worker_handle.join();
+    let _ = brightness_worker.join();
     res
 }
 

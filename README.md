@@ -1,4 +1,4 @@
-# Mademoiselle Crabaletta Control Hardware
+# Mademoiselle Crabaletta
 
 Native Windows desktop hardware monitoring, profile management, and system-tray Quick Control utility built in **pure Rust + Slint 1.19 + SQLite** (zero WebView2 / Chromium / Node.js runtime).
 
@@ -21,9 +21,9 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 
 # Build native release executable
-cargo build --release --bin furina-control-center
+cargo build --release --bin mademoiselle-crabaletta
 ```
 
-Release binary: `target/release/furina-control-center.exe`
+Release binary: `target/release/mademoiselle-crabaletta.exe`
 - Default launch: opens Dashboard (or starts tray-only if `--minimized` / `--tray-only` / *Start minimized* is active).
 - `--mock`: runs against `MockHardwareProvider` (`DEMO` mode) for hardware-independent testing.
