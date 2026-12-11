@@ -7,10 +7,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use furina_core::core::state::AppState;
-use furina_core::domain::capability::CapabilityStatus;
 use furina_core::domain::device::PowerSource;
 use furina_core::domain::profile::{CpuPowerPreference, ProfileInput};
-use furina_core::domain::settings::AppSettings;
 use furina_core::domain::telemetry::TelemetrySnapshot;
 use furina_core::storage::Database;
 use slint::{
@@ -21,14 +19,13 @@ slint::include_modules!();
 
 #[derive(Default)]
 struct VisibilityGate {
-    dashboard_visible: bool,
-    quick_panel_visible: bool,
+    panel_visible: bool,
     shutting_down: bool,
 }
 
 impl VisibilityGate {
     fn should_poll(&self) -> bool {
-        !self.shutting_down && (self.dashboard_visible || self.quick_panel_visible)
+        !self.shutting_down && self.panel_visible
     }
 }
 
@@ -55,21 +52,18 @@ fn idx_to_pref(idx: i32) -> CpuPowerPreference {
     }
 }
 
-fn status_label(status: CapabilityStatus) -> &'static str {
-    match status {
-        CapabilityStatus::Supported => "SUPPORTED",
-        CapabilityStatus::Unsupported => "UNSUPPORTED",
-        CapabilityStatus::Unknown => "UNKNOWN",
-        CapabilityStatus::PermissionRequired => "PERMISSION",
-        CapabilityStatus::Error => "ERROR",
-        CapabilityStatus::Mock => "DEMO",
+fn fmt_val(val: Option<f32>, unit: &str, decimals: usize) -> String {
+    match val {
+        Some(v) => format!("{v:.decimals$}{unit}"),
+        None => "--".to_string(),
     }
 }
 
-fn format_opt(val: Option<f32>, unit: &str, decimals: usize) -> String {
-    match val {
-        Some(v) => format!("{v:.decimals$} {unit}"),
-        None => "Not available".to_string(),
+fn fmt_clock(mhz: Option<f32>) -> String {
+    match mhz {
+        Some(v) if v >= 1000.0 => format!("{:.2} GHz", v / 1000.0),
+        Some(v) => format!("{v:.0} MHz"),
+        None => "--".to_string(),
     }
 }
 
@@ -138,8 +132,19 @@ fn position_near_bottom_right(window: &QuickPanelWindow) {
     if unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool() {
         let work: RECT = info.rcWork;
         let size = window.window().size();
-        let x = (work.right - size.width as i32 - 14).max(work.left);
-        let y = (work.bottom - size.height as i32 - 14).max(work.top);
+        let sf = window.window().scale_factor().max(1.0);
+        let w = if size.width > 0 {
+            size.width as i32
+        } else {
+            (320.0 * sf) as i32
+        };
+        let h = if size.height > 0 {
+            size.height as i32
+        } else {
+            (360.0 * sf) as i32
+        };
+        let x = (work.right - w - 12).max(work.left);
+        let y = (work.bottom - h - 12).max(work.top);
         window.window().set_position(PhysicalPosition::new(x, y));
     }
 }
@@ -147,14 +152,12 @@ fn position_near_bottom_right(window: &QuickPanelWindow) {
 #[derive(Clone, Default)]
 struct WeakUiRefs {
     qp: Option<Weak<QuickPanelWindow>>,
-    dash: Option<Weak<DashboardWindow>>,
 }
 
 #[derive(Clone)]
 struct UiHandles {
     tray: Weak<FurinaTray>,
     qp: Rc<RefCell<Option<QuickPanelWindow>>>,
-    dash: Rc<RefCell<Option<DashboardWindow>>>,
     weak_refs: Arc<Mutex<WeakUiRefs>>,
     gate: Arc<(Mutex<VisibilityGate>, Condvar)>,
     #[cfg(windows)]
@@ -162,140 +165,81 @@ struct UiHandles {
 }
 
 impl UiHandles {
-    fn wake_poller(&self, dash_vis: Option<bool>, qp_vis: Option<bool>) {
+    fn set_panel_visible(&self, visible: bool) {
         let (lock, cvar) = &*self.gate;
         let mut g = lock.lock().expect("visibility lock");
-        if let Some(v) = dash_vis {
-            g.dashboard_visible = v;
-        }
-        if let Some(v) = qp_vis {
-            g.quick_panel_visible = v;
-        }
+        g.panel_visible = visible;
         cvar.notify_all();
     }
 }
 
-fn push_telemetry_to_ui(
-    snap: &TelemetrySnapshot,
-    settings: &AppSettings,
-    qp_opt: Option<&QuickPanelWindow>,
-    dash_opt: Option<&DashboardWindow>,
-) {
+fn push_telemetry_to_ui(snap: &TelemetrySnapshot, qp_opt: Option<&QuickPanelWindow>) {
+    let Some(qp) = qp_opt else { return };
+
     let power_str = match snap.power_source {
-        PowerSource::Ac => "AC",
-        PowerSource::Battery => "Battery",
-        PowerSource::Unknown => "Unknown",
+        PowerSource::Ac => "Ac",
+        PowerSource::Battery => "Bat",
+        PowerSource::Unknown => "--",
     };
-    let cpu_load = format_opt(snap.cpu_usage_percent.value, "%", 1);
-    let gpu_temp = format_opt(snap.gpu_temp_c.value, "°C", 0);
-    let bat_pct = format!("{}%", snap.battery.charge_percent);
 
-    let internal_disp = snap.displays.iter().find(|d| d.is_internal);
-    let bright_pct = internal_disp
-        .and_then(|d| d.brightness_percent)
-        .unwrap_or(70) as i32;
-    let bright_ok = internal_disp
-        .map(|d| d.brightness_controllable)
-        .unwrap_or(false);
+    let cpu_line = format!(
+        "{} · {} · {} · {}",
+        fmt_val(snap.cpu_temp_c.value, "°C", 0),
+        fmt_val(snap.cpu_power_watts.value, " W", 1),
+        fmt_clock(snap.cpu_clock_mhz.value),
+        fmt_val(snap.cpu_usage_percent.value, "%", 0),
+    );
+    let gpu_line = format!(
+        "{} · {} · {} · {}",
+        fmt_val(snap.gpu_temp_c.value, "°C", 0),
+        fmt_val(snap.gpu_power_watts.value, " W", 1),
+        fmt_val(snap.gpu_clock_mhz.value, " MHz", 0),
+        fmt_val(snap.gpu_usage_percent.value, "%", 0),
+    );
+    let fan_line = format!(
+        "Cpu {} · Gpu {} rpm",
+        fmt_val(snap.fan_cpu_rpm.value, "", 0),
+        fmt_val(snap.fan_gpu_rpm.value, "", 0),
+    );
+    let mem_line = format!(
+        "{} / {:.1} GB",
+        fmt_val(snap.memory_used_gb.value, "", 1),
+        snap.memory_total_gb
+    );
+    let runtime = snap
+        .battery
+        .estimated_minutes_remaining
+        .map(|m| format!(" · {}h {}m", m / 60, m % 60))
+        .unwrap_or_default();
+    let bat_line = format!("{}% · {}{runtime}", snap.battery.charge_percent, power_str);
 
-    if let Some(qp) = qp_opt {
-        qp.set_power_source(power_str.into());
-        qp.set_cpu_summary(cpu_load.clone().into());
-        qp.set_gpu_summary(gpu_temp.clone().into());
-        qp.set_battery_summary(bat_pct.clone().into());
-        qp.set_brightness_percent(bright_pct);
-        qp.set_brightness_controllable(bright_ok);
-    }
+    qp.set_power_source(power_str.into());
+    qp.set_cpu_line(cpu_line.into());
+    qp.set_gpu_line(gpu_line.into());
+    qp.set_fan_line(fan_line.into());
+    qp.set_mem_line(mem_line.into());
+    qp.set_bat_line(bat_line.into());
 
-    if let Some(d) = dash_opt {
-        d.set_power_source(power_str.into());
-        d.set_cpu_primary(cpu_load.into());
-        d.set_cpu_secondary(
-            snap.cpu_temp_c
-                .value
-                .map(|t| format!("{t:.0}°C"))
-                .unwrap_or_else(|| "Package temp N/A (user-mode)".to_string())
-                .into(),
-        );
-        d.set_gpu_primary(gpu_temp.into());
-        d.set_gpu_secondary(
-            format!(
-                "{} • {} • {}",
-                format_opt(snap.gpu_usage_percent.value, "%", 0),
-                format_opt(snap.gpu_clock_mhz.value, "MHz", 0),
-                format_opt(snap.gpu_power_watts.value, "W", 1)
-            )
-            .into(),
-        );
-        d.set_ram_primary(
-            format!(
-                "{} / {:.0} GB",
-                format_opt(snap.memory_used_gb.value, "GB", 1),
-                snap.memory_total_gb
-            )
-            .into(),
-        );
-        let cpu_fan = format_opt(snap.fan_cpu_rpm.value, "RPM", 0);
-        let gpu_fan = format_opt(snap.fan_gpu_rpm.value, "RPM", 0);
-        d.set_fan_secondary(format!("CPU {cpu_fan} • GPU {gpu_fan}").into());
-        d.set_fan_cpu_rpm(cpu_fan.into());
-        d.set_fan_gpu_rpm(gpu_fan.into());
-        d.set_cooling_owner(snap.cooling_control_owner.clone().into());
-
-        d.set_bat_primary(bat_pct.into());
-        d.set_bat_secondary(snap.battery.charging_state.clone().into());
-        d.set_battery_health_text(
-            match (
-                snap.battery.health_percent,
-                snap.battery.full_charge_capacity_mwh,
-                snap.battery.design_capacity_mwh,
-            ) {
-                (Some(h), Some(full), Some(des)) => format!("{h}% ({full} / {des} mWh)"),
-                (_, Some(full), _) => format!("{full} mWh full"),
-                _ => "N/A".to_string(),
-            }
-            .into(),
-        );
-        d.set_battery_rate_text(format_opt(snap.battery.charge_rate_watts, "W", 1).into());
-        d.set_battery_runtime_text(
-            snap.battery
-                .estimated_minutes_remaining
-                .map(|m| format!("Est. {}h {}m", m / 60, m % 60))
-                .unwrap_or_else(|| "On AC / Estimating".to_string())
-                .into(),
-        );
-        d.set_power_budget_text(
-            format!(
-                "Adapter Capacity: {} | Safety Reserve: {} W | Est. Load: {:.1} W",
-                snap.adapter_rated_watts
-                    .map(|w| format!("{w} W"))
-                    .unwrap_or_else(|| "Unknown (Unverified)".to_string()),
-                settings.safe_reserve_watts,
-                snap.estimated_system_load_watts
-            )
-            .into(),
-        );
-        d.set_internal_brightness(bright_pct);
-        d.set_internal_brightness_ok(bright_ok);
-
-        let disp_rows: Vec<DisplayRow> = snap
-            .displays
-            .iter()
-            .map(|disp| DisplayRow {
+    let disp_rows: Vec<DisplayRow> = snap
+        .displays
+        .iter()
+        .map(|disp| {
+            let label = if disp.is_internal {
+                "Laptop".to_string()
+            } else {
+                disp.name.clone()
+            };
+            DisplayRow {
                 id: disp.id.clone().into(),
-                name: disp.name.clone().into(),
-                details: format!(
-                    "{} @ {} Hz • {}",
-                    disp.resolution, disp.refresh_rate_hz, disp.connection_type
-                )
-                .into(),
+                name: label.into(),
+                details: format!("{} · {} Hz", disp.resolution, disp.refresh_rate_hz).into(),
                 status: disp.status_label.clone().into(),
                 controllable: disp.brightness_controllable,
                 brightness: disp.brightness_percent.unwrap_or(0) as i32,
-            })
-            .collect();
-        d.set_displays(ModelRc::new(VecModel::from(disp_rows)));
-    }
+            }
+        })
+        .collect();
+    qp.set_displays(ModelRc::new(VecModel::from(disp_rows)));
 }
 
 fn sync_full_bootstrap_to_ui(
@@ -312,7 +256,7 @@ fn sync_full_bootstrap_to_ui(
         .find(|p| p.id == boot.active_profile_id)
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "Balanced".to_string());
-    let badge = if boot.device.is_mock { "DEMO" } else { "LIVE" };
+    let badge = if boot.device.is_mock { "Demo" } else { "Live" };
 
     if let Some(t) = handles.tray.upgrade() {
         t.set_active_profile(active_name.clone().into());
@@ -321,73 +265,9 @@ fn sync_full_bootstrap_to_ui(
 
     let qp_borrow = handles.qp.borrow();
     if let Some(qp) = qp_borrow.as_ref() {
-        qp.set_active_profile(active_name.clone().into());
+        qp.set_active_profile_id(boot.active_profile_id.clone().into());
+        qp.set_active_profile(active_name.into());
         qp.set_mode_badge(badge.into());
-    }
-
-    let dash_borrow = handles.dash.borrow();
-    if let Some(d) = dash_borrow.as_ref() {
-        d.set_mode_badge(
-            if boot.device.is_mock {
-                "DEMO MODE"
-            } else {
-                "LIVE HARDWARE"
-            }
-            .into(),
-        );
-        d.set_device_model(boot.device.model.clone().into());
-        d.set_device_subtitle(
-            format!(
-                "{} • {} • BIOS {}",
-                boot.device.cpu_name, boot.device.gpu_primary, boot.device.bios_version
-            )
-            .into(),
-        );
-        d.set_active_profile_id(boot.active_profile_id.clone().into());
-        d.set_active_profile_name(active_name.into());
-
-        d.set_dev_manufacturer(boot.device.manufacturer.clone().into());
-        d.set_dev_sku(boot.device.sku.clone().into());
-        d.set_dev_bios(boot.device.bios_version.clone().into());
-        d.set_dev_cpu(
-            format!(
-                "{} ({}C / {}T)",
-                boot.device.cpu_name, boot.device.cpu_cores, boot.device.cpu_threads
-            )
-            .into(),
-        );
-        d.set_dev_gpus(
-            format!(
-                "{} + {}",
-                boot.device.gpu_primary, boot.device.gpu_integrated
-            )
-            .into(),
-        );
-        d.set_dev_os(boot.device.os_version.clone().into());
-
-        let cap_rows: Vec<CapabilityRow> = boot
-            .capabilities
-            .capabilities
-            .iter()
-            .map(|c| CapabilityRow {
-                id: c.id.clone().into(),
-                label: c.label.clone().into(),
-                status: status_label(c.status).into(),
-                reason: c.reason.clone().into(),
-            })
-            .collect();
-        d.set_capabilities(ModelRc::new(VecModel::from(cap_rows)));
-
-        let act_rows: Vec<ActionRow> = boot
-            .action_history
-            .iter()
-            .take(15)
-            .map(|a| ActionRow {
-                text: format!("{}: {}", a.action, a.requested_value).into(),
-                status: a.status.clone().into(),
-            })
-            .collect();
-        d.set_action_history(ModelRc::new(VecModel::from(act_rows)));
 
         let prof_rows: Vec<ProfileRow> = boot
             .profiles
@@ -400,7 +280,7 @@ fn sync_full_bootstrap_to_ui(
                 is_active: p.id == boot.active_profile_id,
             })
             .collect();
-        d.set_profiles(ModelRc::new(VecModel::from(prof_rows)));
+        qp.set_profiles(ModelRc::new(VecModel::from(prof_rows)));
 
         let target_edit_id = selected_edit_id.unwrap_or(&boot.active_profile_id);
         if let Some(edit_prof) = boot
@@ -409,36 +289,29 @@ fn sync_full_bootstrap_to_ui(
             .find(|p| p.id == target_edit_id)
             .or_else(|| boot.profiles.first())
         {
-            d.set_edit_profile_id(edit_prof.id.clone().into());
-            d.set_edit_name(edit_prof.name.clone().into());
-            d.set_edit_desc(edit_prof.description.clone().into());
-            d.set_edit_is_builtin(edit_prof.is_builtin);
-            d.set_edit_ac_brightness(
+            qp.set_edit_profile_id(edit_prof.id.clone().into());
+            qp.set_edit_name(edit_prof.name.clone().into());
+            qp.set_edit_is_builtin(edit_prof.is_builtin);
+            qp.set_edit_ac_brightness(
                 edit_prof.ac_policy.display.internal_brightness_percent as i32,
             );
-            d.set_edit_bat_brightness(
+            qp.set_edit_bat_brightness(
                 edit_prof.battery_policy.display.internal_brightness_percent as i32,
             );
-            d.set_edit_ac_cpu_pref(pref_to_idx(edit_prof.ac_policy.cpu.preference));
-            d.set_edit_bat_cpu_pref(pref_to_idx(edit_prof.battery_policy.cpu.preference));
-            d.set_edit_thermal_target(edit_prof.ac_policy.thermal.soft_temp_target_c as i32);
+            qp.set_edit_ac_cpu_pref(pref_to_idx(edit_prof.ac_policy.cpu.preference));
+            qp.set_edit_bat_cpu_pref(pref_to_idx(edit_prof.battery_policy.cpu.preference));
+            qp.set_edit_thermal_target(edit_prof.ac_policy.thermal.soft_temp_target_c as i32);
         }
 
-        d.set_set_autostart(boot.settings.start_with_windows);
-        d.set_set_min_tray(boot.settings.minimize_to_tray);
-        d.set_set_start_min(boot.settings.start_minimized);
-        d.set_set_polling_ms(boot.settings.polling_interval_ms as i32);
-        d.set_set_reserve_w(boot.settings.safe_reserve_watts as i32);
+        qp.set_set_autostart(boot.settings.start_with_windows);
+        qp.set_set_min_tray(boot.settings.minimize_to_tray);
+        qp.set_set_start_min(boot.settings.start_minimized);
+        qp.set_set_polling_ms(boot.settings.polling_interval_ms as i32);
         #[cfg(windows)]
-        d.set_is_elevated(furina_core::providers::windows::autostart::is_process_elevated());
+        qp.set_is_elevated(furina_core::providers::windows::autostart::is_process_elevated());
     }
 
-    push_telemetry_to_ui(
-        &boot.telemetry,
-        &boot.settings,
-        qp_borrow.as_ref(),
-        dash_borrow.as_ref(),
-    );
+    push_telemetry_to_ui(&boot.telemetry, qp_borrow.as_ref());
 }
 
 fn find_profile_id_by_name(app_state: &AppState, name: &str) -> Option<String> {
@@ -458,10 +331,28 @@ fn activate_profile_by_id(app_state: &AppState, handles: &UiHandles, profile_id:
     };
     sync_full_bootstrap_to_ui(app_state, handles, Some(profile_id));
     if let Some(qp) = handles.qp.borrow().as_ref() {
-        qp.set_status_note(msg.clone().into());
+        qp.set_status_note(msg.into());
     }
-    if let Some(d) = handles.dash.borrow().as_ref() {
-        d.set_status_banner(msg.into());
+}
+
+fn hide_panel_to_tray(handles: &UiHandles) {
+    if let Some(q) = handles.qp.borrow().as_ref() {
+        let _ = q.hide();
+    }
+    handles.set_panel_visible(false);
+    trim_working_set();
+}
+
+fn show_panel_near_tray(app_state: &Arc<AppState>, handles: &UiHandles) {
+    if ensure_quick_panel(app_state, handles).is_ok() {
+        if let Some(q) = handles.qp.borrow().as_ref() {
+            #[cfg(windows)]
+            position_near_bottom_right(q);
+            let _ = q.show();
+            #[cfg(windows)]
+            position_near_bottom_right(q);
+        }
+        handles.set_panel_visible(true);
     }
 }
 
@@ -496,114 +387,12 @@ fn ensure_quick_panel(
     {
         let state = app_state.clone();
         let h = handles.clone();
-        qp.on_set_internal_brightness(move |val| {
-            let msg = match state
-                .profile_engine
-                .set_display_brightness("internal-panel-1", val.clamp(5, 100) as u8)
-            {
-                Ok(r) => r.message,
-                Err(e) => e.to_string(),
-            };
-            if let Some(q) = h.qp.borrow().as_ref() {
-                q.set_status_note(msg.clone().into());
-            }
-            if let Some(d) = h.dash.borrow().as_ref() {
-                d.set_internal_brightness(val);
-                d.set_status_banner(msg.into());
-            }
-        });
+        qp.on_select_profile_id(move |id| activate_profile_by_id(&state, &h, id.as_str()));
     }
     {
         let state = app_state.clone();
         let h = handles.clone();
-        qp.on_open_dashboard(move || {
-            if let Some(q) = h.qp.borrow().as_ref() {
-                let _ = q.hide();
-            }
-            if ensure_dashboard(&state, &h).is_ok() {
-                if let Some(d) = h.dash.borrow().as_ref() {
-                    let _ = d.show();
-                }
-                h.wake_poller(Some(true), Some(false));
-            }
-        });
-    }
-    {
-        let h = handles.clone();
-        qp.on_hide_panel(move || {
-            if let Some(q) = h.qp.borrow().as_ref() {
-                let _ = q.hide();
-            }
-            h.wake_poller(None, Some(false));
-            trim_working_set();
-        });
-    }
-    {
-        let state = app_state.clone();
-        let h = handles.clone();
-        qp.on_quit_app(move || trigger_shutdown(&state, &h));
-    }
-    {
-        let h = handles.clone();
-        qp.window().on_close_requested(move || {
-            if let Some(q) = h.qp.borrow().as_ref() {
-                let _ = q.hide();
-            }
-            h.wake_poller(None, Some(false));
-            trim_working_set();
-            CloseRequestResponse::HideWindow
-        });
-    }
-
-    if let Ok(mut refs) = handles.weak_refs.lock() {
-        refs.qp = Some(qp.as_weak());
-    }
-    *handles.qp.borrow_mut() = Some(qp);
-    sync_full_bootstrap_to_ui(app_state, handles, None);
-    Ok(())
-}
-
-fn ensure_dashboard(
-    app_state: &Arc<AppState>,
-    handles: &UiHandles,
-) -> Result<(), slint::PlatformError> {
-    if handles.dash.borrow().is_some() {
-        return Ok(());
-    }
-    let d = DashboardWindow::new()?;
-
-    {
-        let state = app_state.clone();
-        let h = handles.clone();
-        d.on_select_profile_id(move |id| activate_profile_by_id(&state, &h, id.as_str()));
-    }
-    {
-        let state = app_state.clone();
-        let h = handles.clone();
-        d.on_select_profile_name(move |name| {
-            if let Some(id) = find_profile_id_by_name(&state, name.as_str()) {
-                activate_profile_by_id(&state, &h, &id);
-            }
-        });
-    }
-    {
-        let state = app_state.clone();
-        let h = handles.clone();
-        d.on_restore_defaults(move || {
-            let msg = match state.profile_engine.restore_builtin_defaults() {
-                Ok(r) => r.message,
-                Err(e) => e.to_string(),
-            };
-            sync_full_bootstrap_to_ui(&state, &h, None);
-            if let Some(dash) = h.dash.borrow().as_ref() {
-                dash.set_status_banner(msg.into());
-            }
-        });
-    }
-    {
-        let state = app_state.clone();
-        let h = handles.clone();
-        d.on_set_display_brightness(move |id, val| {
+        qp.on_set_display_brightness(move |id, val| {
             let clamped = if id.as_str() == "internal-panel-1" {
                 val.clamp(5, 100) as u8
             } else {
@@ -617,14 +406,9 @@ fn ensure_dashboard(
                 Ok(r) => r.message,
                 Err(e) => e.to_string(),
             };
-            if id.as_str() == "internal-panel-1" {
-                if let Some(q) = h.qp.borrow().as_ref() {
-                    q.set_brightness_percent(i32::from(clamped));
-                }
-            }
-            if let Some(dash) = h.dash.borrow().as_ref() {
+            if let Some(q) = h.qp.borrow().as_ref() {
                 if ok {
-                    let rows = dash.get_displays();
+                    let rows = q.get_displays();
                     if let Some(vec_model) = rows.as_any().downcast_ref::<VecModel<DisplayRow>>() {
                         for idx in 0..vec_model.row_count() {
                             if let Some(mut row) = vec_model.row_data(idx) {
@@ -637,90 +421,87 @@ fn ensure_dashboard(
                         }
                     }
                 }
-                dash.set_status_banner(msg.into());
+                q.set_status_note(msg.into());
             }
         });
     }
     {
         let state = app_state.clone();
         let h = handles.clone();
-        d.on_select_edit_profile(move |id| {
+        qp.on_select_edit_profile(move |id| {
             sync_full_bootstrap_to_ui(&state, &h, Some(id.as_str()));
         });
     }
     {
         let state = app_state.clone();
         let h = handles.clone();
-        d.on_new_custom_profile(move || {
+        qp.on_new_custom_profile(move || {
             let (msg, new_id) = match state
                 .profile_engine
                 .duplicate_profile("builtin-balanced", None)
             {
-                Ok(p) => (format!("Created '{}'.", p.name), Some(p.id)),
+                Ok(p) => (format!("Created {}", p.name), Some(p.id)),
                 Err(e) => (e.to_string(), None),
             };
             sync_full_bootstrap_to_ui(&state, &h, new_id.as_deref());
-            if let Some(dash) = h.dash.borrow().as_ref() {
-                dash.set_status_banner(msg.into());
+            if let Some(q) = h.qp.borrow().as_ref() {
+                q.set_status_note(msg.into());
             }
         });
     }
     {
         let state = app_state.clone();
         let h = handles.clone();
-        d.on_duplicate_edit_profile(move || {
-            let src = h
-                .dash
-                .borrow()
-                .as_ref()
-                .map(|dash| dash.get_edit_profile_id().to_string())
-                .unwrap_or_default();
+        qp.on_duplicate_edit_profile(move || {
+            let src =
+                h.qp.borrow()
+                    .as_ref()
+                    .map(|q| q.get_edit_profile_id().to_string())
+                    .unwrap_or_default();
             let (msg, new_id) = match state.profile_engine.duplicate_profile(&src, None) {
-                Ok(p) => (format!("Duplicated as '{}'.", p.name), Some(p.id)),
+                Ok(p) => (format!("Duplicated {}", p.name), Some(p.id)),
                 Err(e) => (e.to_string(), None),
             };
             sync_full_bootstrap_to_ui(&state, &h, new_id.as_deref());
-            if let Some(dash) = h.dash.borrow().as_ref() {
-                dash.set_status_banner(msg.into());
+            if let Some(q) = h.qp.borrow().as_ref() {
+                q.set_status_note(msg.into());
             }
         });
     }
     {
         let state = app_state.clone();
         let h = handles.clone();
-        d.on_delete_edit_profile(move || {
-            let id = h
-                .dash
-                .borrow()
-                .as_ref()
-                .map(|dash| dash.get_edit_profile_id().to_string())
-                .unwrap_or_default();
+        qp.on_delete_edit_profile(move || {
+            let id =
+                h.qp.borrow()
+                    .as_ref()
+                    .map(|q| q.get_edit_profile_id().to_string())
+                    .unwrap_or_default();
             let msg = match state.profile_engine.delete_profile(&id) {
-                Ok(()) => "Deleted custom profile.".to_string(),
+                Ok(()) => "Profile deleted".to_string(),
                 Err(e) => e.to_string(),
             };
             sync_full_bootstrap_to_ui(&state, &h, None);
-            if let Some(dash) = h.dash.borrow().as_ref() {
-                dash.set_status_banner(msg.into());
+            if let Some(q) = h.qp.borrow().as_ref() {
+                q.set_status_note(msg.into());
             }
         });
     }
     {
         let state = app_state.clone();
         let h = handles.clone();
-        d.on_save_edit_profile(move || {
-            let (id, name, desc, ac_b, bat_b, ac_p, bat_p, therm) = {
-                let b = h.dash.borrow();
-                let Some(dash) = b.as_ref() else { return };
+        qp.on_save_edit_profile(move || {
+            let (id, name, ac_b, bat_b, ac_p, bat_p, therm) = {
+                let b = h.qp.borrow();
+                let Some(q) = b.as_ref() else { return };
                 (
-                    dash.get_edit_profile_id().to_string(),
-                    dash.get_edit_name().to_string(),
-                    dash.get_edit_desc().to_string(),
-                    dash.get_edit_ac_brightness().clamp(5, 100) as u8,
-                    dash.get_edit_bat_brightness().clamp(5, 100) as u8,
-                    idx_to_pref(dash.get_edit_ac_cpu_pref()),
-                    idx_to_pref(dash.get_edit_bat_cpu_pref()),
-                    dash.get_edit_thermal_target().clamp(60, 95) as u8,
+                    q.get_edit_profile_id().to_string(),
+                    q.get_edit_name().to_string(),
+                    q.get_edit_ac_brightness().clamp(5, 100) as u8,
+                    q.get_edit_bat_brightness().clamp(5, 100) as u8,
+                    idx_to_pref(q.get_edit_ac_cpu_pref()),
+                    idx_to_pref(q.get_edit_bat_cpu_pref()),
+                    q.get_edit_thermal_target().clamp(60, 95) as u8,
                 )
             };
             let Ok(Some(existing)) = state.db.get_profile(&id) else {
@@ -739,7 +520,7 @@ fn ensure_dashboard(
                 &id,
                 ProfileInput {
                     name,
-                    description: desc,
+                    description: existing.description,
                     accent_color: existing.accent_color,
                     icon: existing.icon,
                     is_favorite: existing.is_favorite,
@@ -748,28 +529,41 @@ fn ensure_dashboard(
                     automation_rules: existing.automation_rules,
                 },
             ) {
-                Ok(p) => format!("Saved profile '{}'.", p.name),
+                Ok(p) => format!("Saved {}", p.name),
                 Err(e) => e.to_string(),
             };
             sync_full_bootstrap_to_ui(&state, &h, Some(&id));
-            if let Some(dash) = h.dash.borrow().as_ref() {
-                dash.set_status_banner(msg.into());
+            if let Some(q) = h.qp.borrow().as_ref() {
+                q.set_status_note(msg.into());
             }
         });
     }
     {
         let state = app_state.clone();
         let h = handles.clone();
-        d.on_save_settings(move || {
-            let (auto, min_t, start_m, poll_ms, res_w) = {
-                let b = h.dash.borrow();
-                let Some(dash) = b.as_ref() else { return };
+        qp.on_restore_defaults(move || {
+            let msg = match state.profile_engine.restore_builtin_defaults() {
+                Ok(r) => r.message,
+                Err(e) => e.to_string(),
+            };
+            sync_full_bootstrap_to_ui(&state, &h, None);
+            if let Some(q) = h.qp.borrow().as_ref() {
+                q.set_status_note(msg.into());
+            }
+        });
+    }
+    {
+        let state = app_state.clone();
+        let h = handles.clone();
+        qp.on_save_settings(move || {
+            let (auto, min_t, start_m, poll_ms) = {
+                let b = h.qp.borrow();
+                let Some(q) = b.as_ref() else { return };
                 (
-                    dash.get_set_autostart(),
-                    dash.get_set_min_tray(),
-                    dash.get_set_start_min(),
-                    dash.get_set_polling_ms().clamp(500, 10_000) as u64,
-                    dash.get_set_reserve_w().clamp(5, 60) as u16,
+                    q.get_set_autostart(),
+                    q.get_set_min_tray(),
+                    q.get_set_start_min(),
+                    q.get_set_polling_ms().clamp(500, 10_000) as u64,
                 )
             };
             let mut current = state.db.get_settings().unwrap_or_default();
@@ -777,20 +571,19 @@ fn ensure_dashboard(
             current.minimize_to_tray = min_t;
             current.start_minimized = start_m;
             current.polling_interval_ms = poll_ms;
-            current.safe_reserve_watts = res_w;
             let msg = match state.update_settings(current) {
-                Ok(_) => "Settings saved to SQLite & Windows startup.".to_string(),
+                Ok(_) => "Settings saved".to_string(),
                 Err(e) => e.to_string(),
             };
             sync_full_bootstrap_to_ui(&state, &h, None);
-            if let Some(dash) = h.dash.borrow().as_ref() {
-                dash.set_status_banner(msg.into());
+            if let Some(q) = h.qp.borrow().as_ref() {
+                q.set_status_note(msg.into());
             }
         });
     }
     {
         let h = handles.clone();
-        d.on_relaunch_as_admin(move || {
+        qp.on_relaunch_as_admin(move || {
             #[cfg(windows)]
             {
                 if let Some(handle) = h.instance_guard.borrow_mut().take() {
@@ -801,9 +594,8 @@ fn ensure_dashboard(
                 }
                 match furina_core::providers::windows::autostart::relaunch_as_admin() {
                     Ok(()) => {
-                        {
-                            let (lock, cvar) = &*h.gate;
-                            let mut g = lock.lock().expect("visibility lock");
+                        let (lock, cvar) = &*h.gate;
+                        if let Ok(mut g) = lock.lock() {
                             g.shutting_down = true;
                             cvar.notify_all();
                         }
@@ -811,8 +603,8 @@ fn ensure_dashboard(
                     }
                     Err(err) => {
                         *h.instance_guard.borrow_mut() = acquire_single_instance_or_focus();
-                        if let Some(dash) = h.dash.borrow().as_ref() {
-                            dash.set_status_banner(err.to_string().into());
+                        if let Some(q) = h.qp.borrow().as_ref() {
+                            q.set_status_note(err.to_string().into());
                         }
                     }
                 }
@@ -821,29 +613,24 @@ fn ensure_dashboard(
     }
     {
         let h = handles.clone();
-        d.on_hide_to_tray(move || {
-            if let Some(dash) = h.dash.borrow().as_ref() {
-                let _ = dash.hide();
-            }
-            h.wake_poller(Some(false), None);
-            trim_working_set();
-        });
+        qp.on_hide_panel(move || hide_panel_to_tray(&h));
     }
     {
         let state = app_state.clone();
         let h = handles.clone();
-        d.window().on_close_requested(move || {
+        qp.on_quit_app(move || trigger_shutdown(&state, &h));
+    }
+    {
+        let state = app_state.clone();
+        let h = handles.clone();
+        qp.window().on_close_requested(move || {
             let min_to_tray = state
                 .db
                 .get_settings()
                 .map(|s| s.minimize_to_tray)
                 .unwrap_or(true);
             if min_to_tray {
-                if let Some(dash) = h.dash.borrow().as_ref() {
-                    let _ = dash.hide();
-                }
-                h.wake_poller(Some(false), None);
-                trim_working_set();
+                hide_panel_to_tray(&h);
             } else {
                 trigger_shutdown(&state, &h);
             }
@@ -852,9 +639,9 @@ fn ensure_dashboard(
     }
 
     if let Ok(mut refs) = handles.weak_refs.lock() {
-        refs.dash = Some(d.as_weak());
+        refs.qp = Some(qp.as_weak());
     }
-    *handles.dash.borrow_mut() = Some(d);
+    *handles.qp.borrow_mut() = Some(qp);
     sync_full_bootstrap_to_ui(app_state, handles, None);
     Ok(())
 }
@@ -868,7 +655,6 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let args: Vec<String> = std::env::args().collect();
     let use_mock = args.iter().any(|a| a == "--mock");
-    let start_quick_panel = args.iter().any(|a| a == "--quick-panel");
     let force_minimized = args
         .iter()
         .any(|a| a == "--minimized" || a == "--tray-only");
@@ -880,7 +666,7 @@ fn main() -> Result<(), slint::PlatformError> {
         } else {
             AppState::initialize_real(db)
         }
-        .expect("Failed to initialize Furina core"),
+        .expect("Failed to initialize core"),
     );
 
     let start_minimized_pref = app_state
@@ -888,13 +674,11 @@ fn main() -> Result<(), slint::PlatformError> {
         .get_settings()
         .map(|s| s.start_minimized)
         .unwrap_or(false);
-    let show_dashboard_on_start = !force_minimized && !start_minimized_pref && !start_quick_panel;
-    let show_quick_panel_on_start = start_quick_panel && !force_minimized;
+    let show_panel_on_start = !force_minimized && !start_minimized_pref;
 
     let gate = Arc::new((
         Mutex::new(VisibilityGate {
-            dashboard_visible: show_dashboard_on_start,
-            quick_panel_visible: show_quick_panel_on_start,
+            panel_visible: show_panel_on_start,
             shutting_down: false,
         }),
         Condvar::new(),
@@ -907,12 +691,11 @@ fn main() -> Result<(), slint::PlatformError> {
         .map(|p| p.name)
         .unwrap_or_else(|_| "Balanced".to_string());
     tray.set_active_profile(active_name.into());
-    tray.set_mode_badge(if app_state.is_mock { "DEMO" } else { "LIVE" }.into());
+    tray.set_mode_badge(if app_state.is_mock { "Demo" } else { "Live" }.into());
 
     let handles = UiHandles {
         tray: tray.as_weak(),
         qp: Rc::new(RefCell::new(None)),
-        dash: Rc::new(RefCell::new(None)),
         weak_refs: Arc::new(Mutex::new(WeakUiRefs::default())),
         gate: gate.clone(),
         #[cfg(windows)]
@@ -972,15 +755,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                     if let Ok(report) =
                                         state.profile_engine.activate_profile(&active_id)
                                     {
-                                        auto_msg = Some(format!(
-                                            "Power source changed ({}) — {}",
-                                            match current {
-                                                PowerSource::Ac => "AC",
-                                                PowerSource::Battery => "Battery",
-                                                PowerSource::Unknown => "Unknown",
-                                            },
-                                            report.message
-                                        ));
+                                        auto_msg = Some(report.message);
                                     }
                                 }
                             }
@@ -988,14 +763,12 @@ fn main() -> Result<(), slint::PlatformError> {
                         last_power_source = Some(current);
                     }
 
-                    let settings = state.db.get_settings().unwrap_or_default();
                     let refs = weak_refs.lock().map(|r| r.clone()).unwrap_or_default();
                     let _ = slint::invoke_from_event_loop(move || {
                         let qp_up = refs.qp.as_ref().and_then(|w| w.upgrade());
-                        let d_up = refs.dash.as_ref().and_then(|w| w.upgrade());
-                        push_telemetry_to_ui(&snap, &settings, qp_up.as_ref(), d_up.as_ref());
-                        if let (Some(msg), Some(d)) = (auto_msg, d_up.as_ref()) {
-                            d.set_status_banner(msg.into());
+                        push_telemetry_to_ui(&snap, qp_up.as_ref());
+                        if let (Some(msg), Some(q)) = (auto_msg, qp_up.as_ref()) {
+                            q.set_status_note(msg.into());
                         }
                     });
                 }
@@ -1012,42 +785,18 @@ fn main() -> Result<(), slint::PlatformError> {
         let state = app_state.clone();
         let h = handles.clone();
         tray.on_toggle_quick_panel(move || {
-            let currently_vis = h
-                .gate
-                .0
-                .lock()
-                .map(|g| g.quick_panel_visible)
-                .unwrap_or(false);
+            let currently_vis = h.gate.0.lock().map(|g| g.panel_visible).unwrap_or(false);
             if currently_vis {
-                if let Some(q) = h.qp.borrow().as_ref() {
-                    let _ = q.hide();
-                }
-                h.wake_poller(None, Some(false));
-                trim_working_set();
-            } else if ensure_quick_panel(&state, &h).is_ok() {
-                if let Some(q) = h.qp.borrow().as_ref() {
-                    #[cfg(windows)]
-                    position_near_bottom_right(q);
-                    let _ = q.show();
-                }
-                h.wake_poller(None, Some(true));
+                hide_panel_to_tray(&h);
+            } else {
+                show_panel_near_tray(&state, &h);
             }
         });
     }
     {
         let state = app_state.clone();
         let h = handles.clone();
-        tray.on_open_dashboard(move || {
-            if let Some(q) = h.qp.borrow().as_ref() {
-                let _ = q.hide();
-            }
-            if ensure_dashboard(&state, &h).is_ok() {
-                if let Some(d) = h.dash.borrow().as_ref() {
-                    let _ = d.show();
-                }
-                h.wake_poller(Some(true), Some(false));
-            }
-        });
+        tray.on_open_panel(move || show_panel_near_tray(&state, &h));
     }
     {
         let state = app_state.clone();
@@ -1064,18 +813,8 @@ fn main() -> Result<(), slint::PlatformError> {
         tray.on_quit_app(move || trigger_shutdown(&state, &h));
     }
 
-    if show_quick_panel_on_start {
-        ensure_quick_panel(&app_state, &handles)?;
-        if let Some(q) = handles.qp.borrow().as_ref() {
-            #[cfg(windows)]
-            position_near_bottom_right(q);
-            q.show()?;
-        }
-    } else if show_dashboard_on_start {
-        ensure_dashboard(&app_state, &handles)?;
-        if let Some(d) = handles.dash.borrow().as_ref() {
-            d.show()?;
-        }
+    if show_panel_on_start {
+        show_panel_near_tray(&app_state, &handles);
     } else {
         trim_working_set();
     }
